@@ -568,3 +568,28 @@ def test_a_pool_without_hosts_is_said(tmp_path):
     for h in ("pool-1", "pool-2"):
         lab.hosts[h]["pool"] = "other"
     assert any("no host is in this pool" in str(i) for i in registry.check(lab))
+
+
+def test_switched_out_workers_are_not_listed_as_idle():
+    from agentic_lab.secretary import home, web
+    lab = pool_lab(("pool-1", "pool-2"))
+    rows = PL.table(lab, {"pool-1": {"member": "bob"}}, {"pool-1": "RUNNING",
+                                                         "pool-2": "STOPPED"})
+    up = {"up": True, "role": "worker", "queue": {}}
+    agents = {"pool-1-alice": {**up, "name": "pool-1-alice", "host": "pool-1"},
+              "pool-1-bob": {**up, "name": "pool-1-bob", "host": "pool-1"},
+              "pool-2-alice": {"role": "worker", "name": "pool-2-alice", "host": "pool-2"},
+              "pool-2-bob": {"role": "worker", "name": "pool-2-bob", "host": "pool-2",
+                             "queue": {"queued": 1}},    # something in flight: still shown
+              "worker-b": {**up, "name": "worker-b", "host": "gpu-b"}}
+    state = {"lab": "lab", "at": "2026-11-30T10:05:00+00:00", "agents": agents,
+             "hosts": {}, "accounts": {}, "approvals": {"pending": [], "grants": {}},
+             "pools": rows}
+    assert PL.switched_out(state) == {"pool-1-alice", "pool-2-alice"}
+    text = str(home.view(state, "bob", "http://x/"))
+    assert "pool-1-bob" in text and "worker-b" in text and "pool-2-bob" in text
+    assert "*pool-1-alice*" not in text and "*pool-2-alice*" not in text
+    html = web.render(state)
+    assert "<h2>pool-1-alice" not in html and "<h2>pool-1-bob" in html
+    assert "1 other member' worker here, switched out" not in html     # grammar
+    assert "1 other member's worker here, switched out" in html

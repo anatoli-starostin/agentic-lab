@@ -173,6 +173,24 @@ def describe(rows, member=None):
     return f"Shared VMs: {free} of {len(rows)} free.\n" + "\n".join(lines)
 
 
+def switched_out(state):
+    """The workers on shared VMs not worth listing as workers (the Home tab, the dashboard):
+    every member's but the holder's, unless it still has something in flight (tasks, long
+    runs). They aren't idle, they're switched out: the Shared VMs table says whose each VM
+    is. From the snapshot's `pools` rows, so the views need no lab.yaml."""
+    agents = (state or {}).get("agents") or {}
+    out = set()
+    for r in (state or {}).get("pools") or []:
+        for w in (r.get("workers") or {}).values():
+            if w == r.get("worker"):
+                continue
+            a = agents.get(w) or {}
+            if any((a.get("queue") or {}).values()) or a.get("runs"):
+                continue
+            out.add(w)
+    return out
+
+
 def desired_leases(lab, assignments):
     """{worker: should it hold its VM's lease} for every worker on a shared VM."""
     out = {}

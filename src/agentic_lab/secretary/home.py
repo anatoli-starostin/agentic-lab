@@ -70,9 +70,10 @@ def _status_line(name, st):
 
 
 def _workers(state, human_id):
-    blocks = []
+    from .pool import switched_out
+    blocks, hidden = [], switched_out(state)
     for aid, a in (state.get("agents") or {}).items():
-        if a.get("role") != "worker":
+        if a.get("role") != "worker" or aid in hidden:
             continue
         if not a.get("up"):
             blocks.append(_section(_status_line(a["name"], a.get("status"))))
