@@ -128,6 +128,20 @@ def _machines(state):
     return [_section("*Machines*\n" + "\n".join(rows))] if rows else []
 
 
+def _shared_vms(state, human_id):
+    """The shared VMs (secretary/pool.py): whose each is, the person's own marked."""
+    rows = state.get("pools") or []
+    if not rows:
+        return []
+    free = sum(1 for r in rows if not r.get("member"))
+    lines = [f"{r.get('host')}  ·  {(r.get('power') or '').lower()}  ·  "
+             + ("*yours*" if r.get("member") == human_id else
+                (r.get("member_name") or r.get("member")) if r.get("member") else "free")
+             for r in rows]
+    return [_section(f"*Shared VMs* ({free} of {len(rows)} free; ask me for one)\n"
+                     + "\n".join(lines))]
+
+
 def view(state, human_id, dashboard_url, admin=False):
     """The Home tab for one person."""
     if not state:
@@ -144,6 +158,7 @@ def view(state, human_id, dashboard_url, admin=False):
         *_workers(state, human_id),
         *_approvals(state, human_id),
         *([{"type": "divider"}] + _machines(state) if _machines(state) else []),
+        *_shared_vms(state, human_id),
         {"type": "divider"},
         {"type": "actions", "elements": [
             {"type": "button", "text": {"type": "plain_text", "text": "Open the full dashboard"},

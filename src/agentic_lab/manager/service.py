@@ -79,6 +79,8 @@ def _now():
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 class Manager:
+    pool = None         # the shared VMs, as the secretary last said ({at, rows}; pool.py)
+
     def __init__(self, lab, agent_id, slack, brain, workers, broker, state, memory, workdir):
         self.lab, self.agent_id = lab, agent_id
         self.slack, self.brain, self.workers, self.broker = slack, brain, workers, broker
@@ -87,6 +89,7 @@ class Manager:
         self._locks = {}
         self._told_busy = set()         # conversations told "still working" this busy spell
         self.started_at, self.last_turn_at = _now(), None
+        self.pool = {}
 
     def activity(self):
         """What the secretary judges this manager's idleness by (#70): when it started, its
@@ -118,18 +121,52 @@ class Manager:
 
     async def describe_workers(self):
         """All workers checked at once, each given CHECK_CONNECT_S to answer: a stopped
-        machine costs seconds, not the full call timeout, and never holds up the others."""
+        machine costs seconds, not the full call timeout, and never holds up the others.
+        A worker on a shared VM says so, and whose the VM is (the secretary's last word)."""
+        rows = {r.get("host"): r for r in (getattr(self, "pool", None) or {}).get("rows") or []}
+        lab = getattr(self, "lab", None)
+
+        def shared(w, d):
+            host = (lab.agents.get(w) or {}).get("host") if lab is not None else None
+            if not host or not lab.pool_of(host):
+                return d
+            r = rows.get(host) or {}
+            mine = (lab.agents.get(w) or {}).get("human")
+            d["shared_vm"] = {
+                "host": host, "pool": lab.pool_of(host),
+                "holder": r.get("member_name") or r.get("member"),
+                "usable": r.get("member") == mine,
+                "note": ("the VM is this member's now: tasks go here" if r.get("member") == mine
+                         else "taken by another member" if r.get("member")
+                         else "free: the member asks the secretary for a shared VM first")}
+            return d
+
         async def one(w):
             try:
                 h = await self.workers.call(w, "health_check", connect_timeout=CHECK_CONNECT_S)
-                return {"worker": w, "up": True, "tasks": h.get("tasks"), "gpu": h.get("gpu")}
+                return shared(w, {"worker": w, "up": True, "tasks": h.get("tasks"),
+                                  "gpu": h.get("gpu")})
             except WorkerError as e:
                 if e.no_answer:
-                    return {"worker": w, "up": False,
-                            "error": f"no answer within {CHECK_CONNECT_S} s: its machine is most "
-                                     "likely stopped (ask the secretary to power it on)"}
-                return {"worker": w, "up": False, "error": str(e)}
+                    return shared(w, {"worker": w, "up": False,
+                                      "error": f"no answer within {CHECK_CONNECT_S} s: its "
+                                               "machine is most likely stopped (ask the "
+                                               "secretary to power it on)"})
+                return shared(w, {"worker": w, "up": False, "error": str(e)})
         return list(await asyncio.gather(*(one(w) for w in self.workers.known())))
+
+    def shared_vms(self, member=None):
+        """The shared VMs in words, as the secretary last said (pool.py)."""
+        from ..secretary import pool as PL
+        if not self.lab.pools():
+            return "This lab has no shared VMs."
+        p = self.pool or {}
+        if not p.get("rows"):
+            return ("The secretary hasn't said yet where the shared VMs stand (it does every "
+                    "minute): ask it.")
+        return (PL.describe(p["rows"], member) + f"\n(as of {p.get('at')}, from the "
+                "secretary. To get one, or give one back, the member asks the secretary: "
+                "\"I need a shared VM\".)")
 
     def _ctx(self, conv, requester, private):
         owner = self.lab.agents[self.agent_id].get("human")
@@ -137,6 +174,7 @@ class Manager:
                                conv=conv, requester=requester, private=private,
                                memory=self.memory, workdir=self.workdir, slack=self.slack,
                                describe_workers=self.describe_workers, lab=self.lab,
+                               shared_vms=self.shared_vms,
                                guest=self.is_guest(requester),
                                owner_name=(self.lab.humans.get(owner) or {}).get("name") or owner,
                                guest_name=(self.lab.humans.get(requester) or {}).get("name")
@@ -314,7 +352,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
             status_app(_read_secret(f"{CONFIG}/monitor-token"), usage, events,
                        check=(lambda: probe_now(usage, seat)) if seat else None,
                        github=lambda: GH.problems(lab, agent_id), activity=mgr.activity,
-                       now=mgr.now),
+                       now=mgr.now, pool=mgr.pool),
             host=host, port=port, log_level="warning"))
         status_server.install_signal_handlers = lambda: None   # this process handles signals
         asyncio.create_task(status_server.serve())

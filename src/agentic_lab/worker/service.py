@@ -128,7 +128,11 @@ async def serve(lab_path, agent_id, host, port, model=None, names=()):
         return {"settings": lab.agent_settings(agent_id),
                 "standing_grants": a.get("grants") or [], "active_grants": active}
 
-    mcp = build_mcp(agent_id, store, access, guardrails=guardrails, usage=usage,
+    lease = None                # a shared VM (secretary/pool.py): tasks only with its lease
+    if lab.pool_of(a.get("host")):
+        from .server import Lease
+        lease = Lease(os.path.expanduser(f"{STATE}/pool-lease.json"), host=a.get("host"))
+    mcp = build_mcp(agent_id, store, access, guardrails=guardrails, usage=usage, lease=lease,
                     workdir=workdir, events=events, runs=runs, live=runner.live,
                     github=lambda: GH.problems(lab, agent_id),
                     check=(lambda: probe_now(usage, seat_token)) if seat_token else None)

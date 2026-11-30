@@ -25,7 +25,7 @@ TOOL_NAMES = ("lab_state", "worker_tasks", "task_result", "ask_member_for_claude
               "announce", "power", "power_history", "read_lab_config", "propose_lab_change", "offer_deploy",
               "check_slack_app", "request_slack_app", "request_github_token",
               "redraw_app_icon", "request_github_app", "check_github_app",
-              "approval_timeout", "member_secret")
+              "approval_timeout", "member_secret", "shared_vms")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 # a newcomer being onboarded (onboarding.py) gets these and nothing else
 ONBOARDING_NAMES = ("onboarding_status", "onboarding_answer", "onboarding_confirm",
@@ -48,6 +48,12 @@ agents. You keep the lab running and answer questions about it, in Slack.
   each, from the deployed lab.yaml. It's always right; what you remember from earlier in a
   conversation may be out of date (agents move between machines). For an agent's machine
   ("power on my manager"), call power with `agent`, never with a host you remember.
+- Shared VMs (machines of a pool, taken in turns): "I need a shared VM", "power on two
+  shared VMs for me", "give it back", "who has the shared VMs?": shared_vms (claim with
+  count, release, status). A claim powers the VMs on and tells which worker takes the
+  member's tasks there; they're theirs until stopped (idle stop, or release), then back in
+  the pool. Never power a shared VM on with power: only a claim gives it out. Releasing a
+  busy one needs force, after they confirm losing that work.
 - A member's keys for outside services ("store my W&B key as WANDB_API_KEY for my
   agents"): member_secret. Values only ever go through its one-time link; if someone
   pastes a key in Slack, don't repeat it, tell them to revoke it and use the link.
@@ -280,6 +286,27 @@ def build_tools(ctx):
         return text(await ctx.approval_timeout(args.get("member"), args.get("minutes"),
                                                args.get("until")))
 
+    @tool("shared_vms", "Shared VMs (pools of machines taken in turns, one member at a "
+          "time). `action`: 'status' (every shared VM: on or off, whose, free), 'claim' "
+          "(give the member `count` free ones, all or none, and power them on; `pool` if "
+          "they're in several), 'release' (give back `host`, or all of theirs; it's stopped. "
+          "A busy one is kept unless `force`, which stops it with its work: only after they "
+          "confirmed). `member`: a lab id (default: whoever asks; only admins act for "
+          "someone else).",
+          {"type": "object", "properties": {"action": {"type": "string"},
+                                            "count": {"type": "integer"},
+                                            "pool": {"type": "string"},
+                                            "host": {"type": "string"},
+                                            "member": {"type": "string"},
+                                            "force": {"type": "boolean"}},
+           "required": ["action"]})
+    async def shared_vms(args):
+        return text(await ctx.shared_vms(args["action"], count=args.get("count") or 1,
+                                         pool=args.get("pool") or None,
+                                         host=args.get("host") or None,
+                                         member=args.get("member") or None,
+                                         force=bool(args.get("force"))))
+
     @tool("member_secret", "A member's own keys for outside services (W&B, Hugging Face, an "
           "S3 bucket...), given to all their dedicated agents (manager and workers, sessions "
           "and long runs) as environment variables. `action`: 'list' (names only, never "
@@ -374,7 +401,7 @@ def build_tools(ctx):
                                                propose, offer_deploy, check_slack_app,
                                                request_slack_app, request_github_token,
                                                redraw_app_icon, request_github_app,
-                                               check_github_app, approval_timeout,
+                                               check_github_app, approval_timeout, shared_vms,
                                                member_secret])
 
 

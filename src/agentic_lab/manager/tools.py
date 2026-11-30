@@ -18,7 +18,7 @@ from .workers import WorkerError
 TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_result",
               "cancel_task", "pending_approvals", "add_approval_note", "post_file",
               "post_worker_file", "send_file_to_worker",
-              "read_channel")
+              "read_channel", "shared_vms")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
 log = logging.getLogger("agentic_lab.manager")
@@ -121,6 +121,12 @@ def build(ctx):
     @tool("list_workers", "The workers this manager can use, with their status and queue.", {})
     async def list_workers(args):
         return _text(str(await ctx.describe_workers()))
+
+    @tool("shared_vms", "The lab's shared VMs (machines taken in turns, one member at a "
+          "time): which are free, whose the others are, and which worker of the member's is "
+          "on each. Only the secretary gives them out: the member asks it.", {})
+    async def shared_vms(args):
+        return _text(ctx.shared_vms(ctx.requester))
 
     @tool("submit_task", "Give a worker a task. Runs first come, first served. The task is "
           "for the member you're talking with. Returns the task id.",
@@ -315,4 +321,4 @@ def build(ctx):
     return create_sdk_mcp_server("lab", tools=[
         list_workers, submit_task, my_tasks, task_status, task_result, cancel_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
-        send_file_to_worker, read_channel])
+        send_file_to_worker, read_channel, shared_vms])

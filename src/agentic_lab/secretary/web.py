@@ -444,6 +444,32 @@ def _machines(state):
             + "</table></section>")
 
 
+def _pools(state):
+    """The shared VMs (secretary/pool.py): each one's pool, power, and whose it is now."""
+    rows = state.get("pools") or []
+    if not rows:
+        return ""
+    free = sum(1 for r in rows if not r.get("member"))
+    out = []
+    for r in rows:
+        whose = (f"<b>{e(r.get('member_name') or r.get('member'))}</b>"
+                 + (f" <span class='muted small'>since {e(ago(r['since']))}</span>"
+                    if r.get("since") else "")
+                 if r.get("member") else "<span class='ok'>free</span>")
+        worker = (f"<a href='/logs/{e(r['worker'])}'>{e(r['worker'])}</a>" if r.get("worker")
+                  else "<span class='muted'>—</span>")
+        members = ", ".join(sorted(r.get("workers") or {}))
+        out.append(f"<tr><td><b>{e(r.get('host'))}</b><div class='muted small'>pool "
+                   f"{e(r.get('pool'))}</div></td><td>{e((r.get('power') or '').lower())}</td>"
+                   f"<td>{whose}</td><td>{worker}</td>"
+                   f"<td class='muted small'>{e(members)}</td></tr>")
+    return (f"<section class='wide'><h2>Shared VMs <span class='muted small'>{free} of "
+            f"{len(rows)} free · members ask the secretary for one</span></h2>"
+            "<table class='machines'><tr><th>VM</th><th>Power</th><th>Whose</th>"
+            "<th>Working</th><th>Workers there</th></tr>" + "".join(out)
+            + "</table></section>")
+
+
 def _agent_line(aid, a):
     """One agent on its machine: name (its log), role and seat, status and why."""
     st = _st(a)
@@ -492,7 +518,8 @@ def render(state):
             f"{' (UNREVIEWED)' if ap.get('unreviewed') else ''}"
             f" · framework {str(ap.get('framework_commit'))[:7]}" if ap.get("config_commit") else "")
         # what runs where first, then the work, what waits for a human, and usage last
-        body = ("<main>" + _machines(state) + _workers(state) + _approvals(state) +
+        body = ("<main>" + _machines(state) + _pools(state) + _workers(state)
+                + _approvals(state) +
                 _accounts(state) + "</main>")
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>{e(title)}</title>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"

@@ -334,6 +334,46 @@ stays with the admins and their tools.
   when the onboarding finishes or an admin stops it (`lab onboarding stop <id>`): until they're in lab.yaml
   the secretary then treats them as anyone outside the lab.
 
+### 4.6 Shared VMs — a pool of machines taken in turns
+
+Some machines are too expensive to give each member one, and too few to share by queueing
+everyone's tasks on one worker. A **pool of shared VMs** has every member's own worker on
+every VM, and lets one member at a time use each VM.
+
+- **In lab.yaml**, a host with `pool: <name>` is a shared VM: a cloud host the secretary
+  powers, with `idle_stop_min` above 0. On it run only workers, `access: dedicated`, at most
+  one per member, each with its own `port:` (the tailnet must let managers and the secretary
+  reach those ports). Members' keys, grants and seats work as for any dedicated worker.
+  ```yaml
+  hosts:
+    pool-h100-1: {kind: cloud, provider: nebius, instance: computeinstance-…,
+                  idle_stop_min: 30, pool: h100}
+  agents:
+    pool-h100-1-alice: {role: worker, human: alice, host: pool-h100-1}              # 8770
+    pool-h100-1-bob:   {role: worker, human: bob,   host: pool-h100-1, port: 8780}
+  ```
+- **The secretary assigns them**, as members ask in Slack ("I need a shared VM", "power on
+  two shared VMs for me", "give it back"): `shared_vms` claim / release / status. A claim is
+  all or none, and running free VMs go first; the stopped ones it takes are powered on.
+- **No double allocation.** The assignments are one file of the secretary's
+  (`pool.json`), read and changed in one step under an exclusive lock (flock) and replaced
+  atomically: concurrent claims (Slack turns, the console) can't take the same VM.
+- **The workers enforce it.** A worker on a shared VM takes tasks only while it holds the
+  VM's lease, which only the secretary sets (`pool_lease`); every round the secretary puts
+  each lease in line with the assignments. The lease is kept for the current boot only:
+  after a stop, no worker on the VM takes tasks until the secretary says whose it is now.
+  A worker that doesn't know refuses.
+- **A VM is a member's while it's on.** Stopped (idle stop, its holder or an admin
+  powering it off, or found stopped), it goes back to the pool. Releasing a VM stops it;
+  releasing a busy one needs `force`, after the member confirms losing that work.
+- **Power:** members never power a shared VM on directly (a claim does); its holder (or
+  an admin) may power it off.
+- **Everyone can see where things stand:** the web UI's *Shared VMs* table and the Slack
+  Home tab (an anonymous viewer sees neither), the secretary's `shared_vms status` and
+  `lab_state` (`pools`); every manager is told each minute (its `/v1/pool`), shows it with
+  `shared_vms`, and `list_workers` marks the workers on shared VMs: usable now, taken, or
+  free (ask the secretary).
+
 ---
 
 ## 5. The worker protocol (MCP over the tailnet)
@@ -829,6 +869,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-11-11 | **A host that missed a deploy is caught up as the secretary powers it on**, before it takes work: its workers hold new tasks off until the deploy restarts them. |
 | 2026-11-12 | **One memory: Claude Code's.** A manager's memory loads in its member's channel threads too, not in a guest's turn, and per member on a shared manager; the lab's own `recall`/`remember` notes are moved into it. |
 | 2026-10-22 | **Hosts that missed a deploy catch up automatically** (#61), to the commit of `main` the rest of the lab runs: triggered by the secretary, deferred while tasks are active, 3 attempts then admins are told; `auto_catch_up: false` to opt out. |
+| 2026-11-30 | **Shared VMs** (§4.6): a pool of cloud VMs with one worker per member on each, taken in turns. The secretary assigns them under a lock (never one VM to two members), the workers take tasks only with the VM's lease, and a VM goes back to the pool when it's stopped. |
 
 ## 14. Open questions
 
