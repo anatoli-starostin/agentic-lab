@@ -57,6 +57,36 @@ DETACH_HINT = ("Note: a process left running by this command is killed when the 
 _VIOLATIONS = re.compile(r"<sandbox_violations>(.*?)</sandbox_violations>", re.S)
 
 
+# Claude Code's own question to its user: there's no one at a terminal in the lab, so it never
+# goes to approvals (it can't be answered there, approved or not); the agent is told how to ask
+NO_TERMINAL_TOOLS = ("AskUserQuestion",)
+ASK_IN_WORDS = {
+    "worker": ("No one can answer that here: you run without a terminal. Your question is in "
+               "your task's progress. Carry on with what you can without the answer; if you "
+               "can't go on without it, finish the task with finish_task, putting the question "
+               "and its options in the summary: your manager then answers it (often it knows) "
+               "or asks the member, and sends the answer as a new task. Don't use "
+               "AskUserQuestion."),
+    "manager": ("Don't use AskUserQuestion: no one sees it. Ask in your reply instead: write "
+                "the question, with the options, in your message to the member."),
+    "secretary": ("Don't use AskUserQuestion: no one sees it. Ask in your reply instead."),
+}
+
+
+def question_text(tool_input):
+    """AskUserQuestion's questions in words: each question, then its options."""
+    lines = []
+    for q in (tool_input or {}).get("questions") or []:
+        if not isinstance(q, dict):
+            continue
+        lines.append(f"Question: {q.get('question') or ''}".strip())
+        for o in q.get("options") or []:
+            if isinstance(o, dict):
+                lines.append(f"  - {o.get('label') or ''}"
+                             + (f": {o['description']}" if o.get("description") else ""))
+    return "\n".join(lines) or "Question (no text)"
+
+
 def allowed_without_asking(tool_name, tool_input):
     """Calls our permission callback allows on its own.
 
@@ -138,6 +168,10 @@ How you work here:
   again (retry outside the sandbox), not giving up.
 - Report progress with the report_progress tool at meaningful steps (a few per task, not
   every command).
+- No one is at a terminal (no AskUserQuestion). If you need a decision, carry on with what
+  you can; if you can't go on without it, finish the task with the question and its
+  options in the summary: your manager answers it (it often knows) or asks the member, and
+  sends the answer as a new task.
 - When the task is done (or can't be done), call finish_task exactly once: a summary for
   the human, and the artifacts (file paths, commit ids, URLs) worth keeping.
 - Files for the human (plots, reports, results to look at) go in tasks/{task.id}/ in your
@@ -334,6 +368,12 @@ class SdkRunner:
                     and (until is None or _now() < dt.datetime.fromisoformat(until)))
 
         async def can_use_tool(tool_name, tool_input, context):
+            if tool_name in NO_TERMINAL_TOOLS:      # a question for the member, not a risk
+                store.add_progress(task.id, "Needs the member's decision. "
+                                   + question_text(tool_input))
+                self._log("approval", "not asked: AskUserQuestion (its question is in the "
+                          "progress, for the manager)", task=task.id)
+                return PermissionResultDeny(message=ASK_IN_WORDS["worker"])
             if allowed_without_asking(tool_name, tool_input) or granted(tool_name, tool_input):
                 return PermissionResultAllow()
             if store.get(task.id).cancel_requested:

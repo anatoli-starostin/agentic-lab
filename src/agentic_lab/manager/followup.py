@@ -194,6 +194,10 @@ def finished_prompt(task, view):
         lines.append("Artifacts on the worker: " + ", ".join(r["artifacts"]))
     if view.get("error"):
         lines.append(f"Error: {view['error']}")
+    lines.append("If the worker stopped on a question: answer it yourself when what the member "
+                 "said (here or in your memory) makes the answer clear, and send the worker a "
+                 "new task with that answer, saying so to the member in one line; only "
+                 "otherwise ask the member, with the options.")
     lines.append("Tell the member in this conversation what came of it, briefly. Post only "
                  "the file(s) they asked for, in the form they asked for (e.g. the PDF, not "
                  "its sources), with post_worker_file; name the other artifacts and offer to "
