@@ -173,6 +173,27 @@ async def collect(lab, workers: Workers, broker=None, local_units=None, managers
             "approvals": approvals, "applied": _applied()}
 
 
+def keep_readings(state, prev, now=None):
+    """A seat's limit readings come from its agents that are up; when none is (machines
+    off), its last ones are kept from the previous snapshot, with their own as-of times and
+    marked `kept`, instead of the seat showing nothing. A window that has reset since is
+    dropped: its old percentage says nothing any more."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    old = (prev or {}).get("accounts") or {}
+    for hid, acc in ((state or {}).get("accounts") or {}).items():
+        for kind, lim in ((old.get(hid) or {}).get("limits") or {}).items():
+            if kind in acc["limits"]:
+                continue
+            try:
+                resets = dt.datetime.fromisoformat(lim.get("resets_at"))
+            except (TypeError, ValueError):
+                resets = None
+            if resets is not None and resets <= now:
+                continue
+            acc["limits"][kind] = {**lim, "kept": True}
+    return state
+
+
 def _applied(path="/etc/agentic-lab/applied.yaml"):
     """What this host runs: the config and framework commits of the last `lab apply`."""
     import yaml

@@ -155,7 +155,9 @@ def _meter(kind, lim):
                 + "</div>")
     seen = (f"<div class='muted small'>as of "
             f"{e(ago(lim.get('utilization_at') or lim.get('observed_at')))}, "
-            f"from {e(lim.get('from'))}</div>")
+            f"from {e(lim.get('from'))}"
+            + (" (last reading: no agent on this seat is running now)" if lim.get("kept")
+               else "") + "</div>")
     return f"<div class='mblock'>{head}{body}{seen}</div>"
 
 
