@@ -76,6 +76,8 @@ def request_blocks(req: Request):
         blocks.append(_plain("\n".join(said)))
         blocks.append({"type": "context", "elements": [{"type": "plain_text", "emoji": False,
                        "text": "In the agent's own words. What would actually run is below."}]})
+    if ab.get("note"):              # the lab's own words
+        blocks.append(_plain("Note: " + ab["note"]))
     blocks += [_plain("Exactly what it would do:"), *_literal(req.detail)]
     shown_in_full = TRUNCATED not in req.detail
     if req.violations:
