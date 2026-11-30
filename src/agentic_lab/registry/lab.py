@@ -63,7 +63,9 @@ _TOP = {"lab": (str, True), "tailnet": (str, False), "trust_tailnet": (bool, Fal
         # a host that missed a deploy is brought up to date when it's back (#61)
         "auto_catch_up": (bool, False),
         # what members see of each other's work: "private" (default) or "team" (#62)
-        "visibility": (str, False)}
+        "visibility": (str, False),
+        # shared VMs' workers, described once per pool (hosts with pool: get them)
+        "pools": (dict, False)}
 _HUMAN = {"name": (str, False), "slack_user": (str, False), "channels": (list, False),
           "admin": (bool, False),           # may see every agent's log in the web UI
           # how the web UI recognises them (tailscale whois): their own agents' logs
@@ -93,6 +95,13 @@ _HOST = {"kind": (str, True), "provider": (str, False), "instance": (str, False)
          # assigned by the secretary (secretary/pool.py)
          "pool": (str, False)}
 _GITHUB = {"accounts": (dict, True)}
+# a pool of shared VMs: every member listed gets a worker on each of its hosts
+_POOLDEF = {"members": (list, True),
+            "grants": (list, False),        # every worker of the pool's standing grants
+            # a member's GitHub identity there (default: their manager's `github`)
+            "github": (dict, False),
+            "model": (str, False), "workdir": (str, False), "keep_free_gb": (int, False)}
+POOL_FIRST_PORT, POOL_MORE_PORTS = 8770, 8780   # the first member's worker, then 8780, 8781...
 # a bot account (a GitHub machine user) an agent acts as
 # a GitHub identity: a bot account (a machine user, with a fine-grained token), or a GitHub
 # App (app_id; named by its slug, it appears as <slug>[bot]; its private key via the intake)
@@ -120,6 +129,7 @@ class Lab:
     path: str
     data: dict
     issues: list = field(default_factory=list)   # parse-time issues
+    generated: dict = field(default_factory=dict)   # agent id -> the pool it was made for
 
     @property
     def name(self):
@@ -271,6 +281,50 @@ def _fields(obj, spec, where, issues):
     return True
 
 
+def pool_workers(data):
+    """The workers a `pools:` section makes, {agent id: its definition, as if written in
+    agents:}, and [(where, message)] for those it can't make. Every member of a pool gets one
+    worker on each of the pool's hosts (`pool: <name>`), `<host>-<member>`: dedicated, on
+    port 8770 for the first member and 8780, 8781... for the others (in the order listed),
+    with the pool's grants, and their GitHub identity: the pool's `github: {member: name}`,
+    else their manager's."""
+    pools = data.get("pools")
+    if not isinstance(pools, dict):
+        return {}, []
+    agents = data.get("agents") if isinstance(data.get("agents"), dict) else {}
+    out, problems = {}, []
+    for host, h in (data.get("hosts") or {}).items():
+        if not isinstance(h, dict) or h.get("pool") not in pools:
+            continue
+        pool = pools[h["pool"]]
+        if not isinstance(pool, dict) or not isinstance(pool.get("members"), list):
+            continue                            # check() says what's wrong with it
+        github = pool.get("github") if isinstance(pool.get("github"), dict) else {}
+        for i, m in enumerate(pool["members"]):
+            aid = f"{host}-{m}"
+            a = {"role": "worker", "human": m, "host": host, "access": "dedicated",
+                 "display_name": aid}
+            if i:
+                a["port"] = POOL_MORE_PORTS + i - 1
+            gh = github.get(m) or next(
+                (x.get("github") for x in agents.values()
+                 if isinstance(x, dict) and x.get("role") == "manager"
+                 and x.get("human") == m and x.get("github")), None)
+            if gh:
+                a["github"] = gh
+            for k in ("model", "workdir", "keep_free_gb"):
+                if k in pool:
+                    a[k] = pool[k]
+            if pool.get("grants"):
+                a["grants"] = [dict(g) if isinstance(g, dict) else g for g in pool["grants"]]
+            if aid in agents:
+                problems.append((f"agents.{aid}", f"also made by pool {h['pool']} (on {host}): "
+                                                  "remove one of the two"))
+                continue
+            out[aid] = a
+    return out, problems
+
+
 def load(path):
     with open(path) as f:
         data = yaml.safe_load(f)
@@ -278,7 +332,14 @@ def load(path):
     if not isinstance(data, dict):
         return Lab(path, {}, [Issue("error", path, "lab.yaml must be a mapping")])
     _fields(data, _TOP, "lab", issues)
-    return Lab(path, data, issues)
+    made, problems = pool_workers(data)
+    issues += [Issue("error", where, msg) for where, msg in problems]
+    generated = {}
+    if made and isinstance(data.get("agents"), dict):
+        for aid, a in made.items():
+            data["agents"][aid] = a
+            generated[aid] = data["hosts"][a["host"]]["pool"]
+    return Lab(path, data, issues, generated)
 
 
 def check(lab: Lab, today: dt.date | None = None):
@@ -425,8 +486,8 @@ def check(lab: Lab, today: dt.date | None = None):
         elif isinstance(workdir, str) and _in_home_settings(workdir):
             E(where, f"workdir {workdir!r} is the home itself or one of its dot folders "
                      "(settings, keys, the lab's own): use a plain folder, e.g. ~/work")
-        for j, m in enumerate(a.get("grants") or []):
-            try:
+        for j, m in enumerate(a.get("grants") or [] if aid not in lab.generated else []):
+            try:                        # (a pool's grants: checked once, under pools.)
                 g = G.from_mapping(m)
             except G.GrantError as e:
                 E(f"{where}.grants[{j}]", str(e))
@@ -518,6 +579,40 @@ def check(lab: Lab, today: dt.date | None = None):
             owner = a.get("human")
             if not any(lab.agents[m].get("human") == owner for m in roles.get("manager", [])):
                 W(f"agents.{aid}", f"dedicated to {owner!r}, who has no manager to submit tasks")
+
+    pools = lab.data.get("pools")
+    if isinstance(pools, dict):
+        used = {(h or {}).get("pool") for h in lab.hosts.values() if isinstance(h, dict)}
+        for name, p in pools.items():
+            where = f"pools.{name}"
+            if not isinstance(name, str) or not _POOL.match(name):
+                E(where, "a pool's name is lowercase letters, digits and '-'")
+            if not _fields(p or {}, _POOLDEF, where, issues):
+                continue
+            members = p.get("members") or []
+            for m in members:
+                if m not in lab.humans:
+                    E(where, f"member {m!r} is not in humans")
+            if len(set(map(str, members))) != len(members):
+                E(where, "a member is listed twice")
+            if len(members) > 1 + 20:
+                E(where, "at most 21 members (ports 8770 and 8780-8799)")
+            for m in (p.get("github") or {}):
+                if m not in members:
+                    E(f"{where}.github", f"{m!r} isn't one of the pool's members")
+            for j, g in enumerate(p.get("grants") or []):
+                try:
+                    G.from_mapping(g)
+                except G.GrantError as e:
+                    E(f"{where}.grants[{j}]", str(e))
+            for m in members:
+                if m in lab.humans and not any(
+                        lab.agents[a].get("github") for a in lab.generated
+                        if lab.agents[a].get("human") == m) and not (p.get("github") or {}).get(m):
+                    W(where, f"{m!r} has no GitHub identity there: no manager with github:, "
+                             "and none in the pool's github:")
+            if name not in used:
+                W(where, "no host is in this pool (pool: on a host)")
 
     for hid, h in lab.hosts.items():         # shared VMs: one worker per member (pool.py)
         if not isinstance(h, dict) or not h.get("pool"):

@@ -496,3 +496,75 @@ def test_the_home_tab_shows_the_shared_vms():
     text = str(home.view(state, "bob", "http://x/"))
     assert "Shared VMs* (1 of 2 free" in text and "pool-1  ·  running  ·  *yours*" in text
     assert "pool-1  ·  running  ·  Bob" in str(home.view(state, "alice", "http://x/"))
+
+
+# ── pools: workers described once ─────────────────────────────────────────────
+
+POOLS_YAML = """
+pools:
+  h100:
+    members: [alice, bob]
+    github: {bob: bob-bot}
+    grants:
+      - {domain: pypi.org}
+hosts:
+  pool-1: {kind: cloud, provider: nebius, instance: p1, idle_stop_min: 30, pool: h100}
+  pool-2: {kind: cloud, provider: nebius, instance: p2, idle_stop_min: 30, pool: h100}
+"""
+
+
+def short_lab(tmp_path, extra=""):
+    """The minimal lab plus bob, and a pool described in a `pools:` section."""
+    import yaml
+    data = yaml.safe_load(EXAMPLE.read_text())
+    add = yaml.safe_load(POOLS_YAML + extra)
+    data["humans"]["bob"] = {"name": "Bob", "slack_user": "U-BOB"}
+    data["hosts"].update(add.pop("hosts"))
+    data["agents"].update(add.pop("agents", {}) or {})
+    data.update(add)
+    data["github"]["accounts"]["bob-bot"] = {"app_id": 1}
+    p = tmp_path / "lab.yaml"
+    p.write_text(yaml.safe_dump(data, sort_keys=False))
+    return registry.load(str(p))
+
+
+def test_a_pool_makes_a_worker_per_member_on_each_of_its_vms(tmp_path):
+    lab = short_lab(tmp_path)
+    made = {a: x for a, x in lab.agents.items() if x.get("host", "").startswith("pool-")}
+    assert sorted(made) == ["pool-1-alice", "pool-1-bob", "pool-2-alice", "pool-2-bob"]
+    a, b = lab.agents["pool-2-alice"], lab.agents["pool-2-bob"]
+    assert (a["role"], a["human"], a["access"], a.get("port")) == ("worker", "alice",
+                                                                    "dedicated", None)
+    assert b.get("port") == 8780
+    assert a["github"] == "flash-bot"           # alice's manager's identity
+    assert b["github"] == "bob-bot"             # the pool says so for bob
+    assert a["grants"] == [{"domain": "pypi.org"}]
+    assert lab.address("pool-1-bob") == ("pool-1.example.ts.net", 8780)
+    assert lab.pool_worker("pool-1", "bob") == "pool-1-bob"
+    assert set(lab.generated) == set(made)
+    assert [str(i) for i in registry.check(lab) if i.level == "error"] == []
+
+
+def test_what_a_pools_section_may_not_say(tmp_path):
+    lab = short_lab(tmp_path, """
+agents:
+  pool-1-alice: {role: worker, human: alice, host: pool-1}
+""")
+    errs = [str(i) for i in registry.check(lab) if i.level == "error"]
+    assert any("also made by pool h100" in e for e in errs), errs
+
+    lab = short_lab(tmp_path)
+    lab.data["pools"]["h100"]["members"].append("zed")
+    lab.data["pools"]["h100"]["grants"].append({"domain": "https://x"})
+    lab.data["pools"]["h100"]["github"]["carol"] = "x"
+    errs = [str(i) for i in registry.check(lab) if i.level == "error"]
+    assert any("member 'zed' is not in humans" in e for e in errs)
+    assert any("pools.h100.grants[1]" in e for e in errs)
+    assert any("'carol' isn't one of the pool's members" in e for e in errs)
+
+
+def test_a_pool_without_hosts_is_said(tmp_path):
+    lab = short_lab(tmp_path)
+    for h in ("pool-1", "pool-2"):
+        lab.hosts[h]["pool"] = "other"
+    assert any("no host is in this pool" in str(i) for i in registry.check(lab))
