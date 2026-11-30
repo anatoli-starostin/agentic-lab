@@ -176,7 +176,12 @@ def test_dedicated_worker_without_manager_warns(lab_dir):
     assert any("dedicated to 'bob'" in w for w in warns)
 
 
-def test_cli_check(capsys):
+def test_cli_check(capsys, monkeypatch):
+    # as of a fixed day: the example's expiry dates (tokens, credentials) would otherwise
+    # turn into warnings as the calendar reaches them, and fail this test on that day
+    real = registry.check
+    monkeypatch.setattr(registry, "check",
+                        lambda lab, today=None: real(lab, today=dt.date(2026, 10, 20)))
     assert main(["check", str(EXAMPLE / "lab.yaml")]) == 0
     out = capsys.readouterr().out
     assert "1 human, 2 workers, 1 manager, 1 secretary, 4 hosts" in out
