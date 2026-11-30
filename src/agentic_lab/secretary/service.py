@@ -40,7 +40,7 @@ from . import overview as OV
 from . import pool as PL
 from . import power as P
 from . import visibility as V
-from .status import check_seat, collect, manager_status
+from .status import check_seat, collect, keep_readings, manager_status
 from .web import app, own_entries, timeout_text
 import datetime as dt
 from types import SimpleNamespace
@@ -1488,8 +1488,8 @@ async def serve(lab_path, host, port):
         while not stop.is_set():
             try:
                 prev = latest["state"]
-                latest["state"] = await collect(lab, workers, broker, units, managers,
-                                                own=(sec_id, usage))
+                latest["state"] = keep_readings(await collect(
+                    lab, workers, broker, units, managers, own=(sec_id, usage)), prev)
                 await sec.timeout_zones(latest["state"])
                 P.note_gpu(latest["state"])     # a GPU is idle only after several 0% readings
                 await pool_reconcile()          # shared VMs: leases follow the assignments
@@ -1570,16 +1570,19 @@ async def serve(lab_path, host, port):
             return
         at = now.isoformat(timespec="seconds")
         try:
+            up = [a for a, x in ((latest["state"] or {}).get("agents") or {}).items()
+                  if x.get("up")]
             agent = await check_seat(lab, human, workers, managers,
-                                     own=(sec_id, lambda: probe_now(usage, seat)) if seat else None)
+                                     own=(sec_id, lambda: probe_now(usage, seat)) if seat else None,
+                                     up=up)
             checks[human] = {"at": at, "agent": agent}
         except Exception as e:
             checks[human] = {"at": at, "error": f"check failed: {str(e)[:300]}"}
         try:
             prev = latest["state"]
             hosts = (latest["state"] or {}).get("hosts")
-            latest["state"] = await collect(lab, workers, broker, units, managers,
-                                            own=(sec_id, usage))
+            latest["state"] = keep_readings(await collect(
+                lab, workers, broker, units, managers, own=(sec_id, usage)), prev)
             if hosts is not None:
                 latest["state"]["hosts"] = hosts
             OV.annotate(latest["state"], lab, sec_host, prev)

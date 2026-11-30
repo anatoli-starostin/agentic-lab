@@ -53,25 +53,31 @@ async def manager_status(lab, manager, token, hours=0, now=False, connect_timeou
         return r.json()
 
 
-async def check_seat(lab, human, workers: Workers, managers, own=None):
+async def check_seat(lab, human, workers: Workers, managers, own=None, up=()):
     """Have one agent on `human`'s seat read the seat's limits now: the secretary itself
-    (`own`: (its id, async check)), else a manager, else a worker. Returns the agent asked."""
+    (`own`: (its id, async check)), else a manager, else a worker; those the last snapshot
+    saw `up` first, and a machine that doesn't answer within CONNECT_S is skipped as off
+    (a member's stopped machines used to hold the button for a minute or more). Returns
+    the agent asked."""
     errors = []
-    for aid, a in lab.agents.items():
-        if a.get("human") != human:
-            continue
+    up = set(up or ())
+    mine = [aid for aid, a in lab.agents.items() if a.get("human") == human]
+    mine.sort(key=lambda aid: (not (own is not None and aid == own[0]), aid not in up))
+    for aid in mine:
+        a = lab.agents[aid]
         try:
             if own is not None and aid == own[0]:
                 await own[1]()
             elif a.get("role") == "manager" and aid in managers:
                 name, port = lab.address(aid)
-                async with httpx2.AsyncClient(timeout=40, headers={
-                        "Authorization": f"Bearer {managers[aid]}"}) as c:
+                async with httpx2.AsyncClient(
+                        timeout=httpx2.Timeout(40, connect=CONNECT_S),
+                        headers={"Authorization": f"Bearer {managers[aid]}"}) as c:
                     r = await c.post(f"http://{name}:{port}/v1/usage/check")
                     if r.status_code != 200:
                         raise ValueError((r.json() or {}).get("error") or r.status_code)
             elif a.get("role") == "worker" and aid in workers.known():
-                await workers.call(aid, "check_usage", retries=0)
+                await workers.call(aid, "check_usage", retries=0, connect_timeout=CONNECT_S)
             else:
                 continue
             return aid
@@ -171,6 +177,27 @@ async def collect(lab, workers: Workers, broker=None, local_units=None, managers
     approvals = await broker_overview(*broker) if broker else {"error": "no broker configured"}
     return {"lab": lab.name, "at": _now(), "agents": agents, "accounts": accounts,
             "approvals": approvals, "applied": _applied()}
+
+
+def keep_readings(state, prev, now=None):
+    """A seat's limit readings come from its agents that are up; when none is (machines
+    off), its last ones are kept from the previous snapshot, with their own as-of times and
+    marked `kept`, instead of the seat showing nothing. A window that has reset since is
+    dropped: its old percentage says nothing any more."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    old = (prev or {}).get("accounts") or {}
+    for hid, acc in ((state or {}).get("accounts") or {}).items():
+        for kind, lim in ((old.get(hid) or {}).get("limits") or {}).items():
+            if kind in acc["limits"]:
+                continue
+            try:
+                resets = dt.datetime.fromisoformat(lim.get("resets_at"))
+            except (TypeError, ValueError):
+                resets = None
+            if resets is not None and resets <= now:
+                continue
+            acc["limits"][kind] = {**lim, "kept": True}
+    return state
 
 
 def _applied(path="/etc/agentic-lab/applied.yaml"):
