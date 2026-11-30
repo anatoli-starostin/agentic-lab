@@ -241,9 +241,10 @@ def _gpu_line(a):
 
 
 def _workers(state):
-    out = []
+    from .pool import switched_out
+    out, hidden = [], switched_out(state)
     for aid, a in state["agents"].items():
-        if a.get("role") != "worker":
+        if a.get("role") != "worker" or aid in hidden:
             continue
         if not a.get("up"):
             st = _st(a)
@@ -421,14 +422,21 @@ def _machines(state):
     homeless = [aid for aid, a in agents.items() if not a.get("host")]
     if not names and not homeless:
         return ""
-    rows = []
+    from .pool import switched_out
+    rows, hidden = [], switched_out(state)
     for h in names:
         v = hosts.get(h) or {}
         policy = (f"idle stop {v['idle_stop_min']} min" if v.get("idle_stop_min")
                   else "no idle stop")
         if v.get("idle_since"):
             policy += f" · idle since {ago(v['idle_since'])}"
-        here = "".join(_agent_line(aid, a) for aid, a in agents.items() if a.get("host") == h)
+        here = "".join(_agent_line(aid, a) for aid, a in agents.items()
+                       if a.get("host") == h and aid not in hidden)
+        out_n = sum(1 for aid, a in agents.items() if a.get("host") == h and aid in hidden)
+        if out_n:               # a shared VM: the other members' workers, switched out
+            whose = "member's worker" if out_n == 1 else "members' workers"
+            here += (f"<div class='muted small'>{out_n} other {whose} here, switched out "
+                     "(see Shared VMs)</div>")
         rows.append(
             f"<tr><td><b>{e(h)}</b><div class='muted small'>{e(policy)}</div>"
             + (f"<div class='small {'bad' if v['stale'].get('gave_up') else 'warn'}'>"
