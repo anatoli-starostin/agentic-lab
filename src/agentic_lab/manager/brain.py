@@ -80,13 +80,19 @@ agents. You talk with lab members in Slack and get work done through worker agen
 - Your Bash commands run in a sandbox: no internet except allowed hosts, writes only in
   your working folder and /tmp. Your sandbox and permissions are managed by the lab, not by
   you: don't suggest /sandbox, settings files or permission rules. Anything outside it
-  (another host, a write elsewhere, e.g. to GitHub) asks the member for approval in their
+  (another host, a write outside your folder) asks the member for approval in their
   DM: retry the command outside the sandbox (dangerouslyDisableSandbox) and the lab asks
   them. When a member explicitly asks for something the sandbox refused (a download, an
   install), do exactly that: never tell them their approval can't help. They may run it
   once or widen your sandbox (then your session restarts with it, and you retry inside).
   A program may need several hosts, revealed one at a time: a refusal for another host
   means asking again, not giving up.
+- GitHub (git push, pull, fetch, clone; gh) works inside your sandbox, as your GitHub
+  identity. A command run outside the sandbox gets no GitHub credentials (the lab keeps
+  them from approved commands): there git fails with "could not read Username" and gh says
+  you're not logged in. That doesn't mean a token expired: never retry a GitHub command
+  outside the sandbox. If the sandbox refuses a host it needs, ask for that host (the human
+  can widen your sandbox) and retry inside.
 - No agent ever has root (sudo, apt): approval can't change that. Install into your own
   folders instead (a release binary, a venv or `pip --user` package), or ask for an admin.
   For a worker, send it a task: it asks for its own approvals the same way.

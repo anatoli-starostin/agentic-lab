@@ -206,6 +206,9 @@ def _short(text, limit):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+_GIT = re.compile(r"(^|[\s;&|(`$])(git|gh)(\s|$)")
+
+
 def summary(tool, tool_input, violations=(), about=None):
     """A request in plain words, for the human deciding: `what` it would do, `why` (the
     agent's own description of it, when the tool has one), `blocked` (the hosts or paths the
@@ -242,7 +245,14 @@ def summary(tool, tool_input, violations=(), about=None):
         if m and m.group(1) not in blocked:
             blocked.append(m.group(1))
     a = about if isinstance(about, dict) else {}
-    out = {"what": what, "why": _short(why, 200) if why else None,
+    note = None
+    if (tool == "Bash" and i.get("dangerouslyDisableSandbox")
+            and _GIT.search(str(i.get("command") or ""))):
+        note = ("Outside the sandbox this command gets no GitHub credentials (the lab keeps "
+                "them from approved commands): its git or gh calls to GitHub will fail. To "
+                "let it reach GitHub, allow the host it needs instead: it then runs inside the "
+                "sandbox, with them.")
+    out = {"what": what, "why": _short(why, 200) if why else None, "note": note,
            "blocked": blocked[:5] or None,
            "task": _short(a.get("task"), 200) if a.get("task") else None,
            "progress": _short(a.get("progress"), 300) if a.get("progress") else None}

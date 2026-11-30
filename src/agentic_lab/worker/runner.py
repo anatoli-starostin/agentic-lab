@@ -167,6 +167,12 @@ How you work here:
   /sandbox, settings files or permission rules. To get more access, ask through the
   lab: retry outside the sandbox. Only if that is denied or times out, say what you need
   in finish_task.
+- GitHub (git push, pull, fetch, clone; gh) works inside your sandbox, as your GitHub
+  identity. A command run outside the sandbox gets no GitHub credentials (the lab keeps
+  them from approved commands): there git fails with "could not read Username" and gh says
+  you're not logged in. That doesn't mean a token expired: never retry a GitHub command
+  outside the sandbox. If the sandbox refuses a host it needs, ask for that host (the human
+  can widen your sandbox) and retry inside.
 - Many programs (uploaders, SDKs, installers) retry a refused connection forever instead
   of failing: give network commands a timeout (`timeout 120 ...`), so a refusal shows up
   in minutes. A program may need several hosts and reveal them one at a time: a widened
