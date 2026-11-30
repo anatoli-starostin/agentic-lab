@@ -66,6 +66,9 @@ class Request:
     channel_ref: dict = field(default_factory=dict)   # e.g. the Slack message, to update it
     manager: str | None = None      # the manager whose task (or own action) this is
     requester_confirmed: bool = False   # the human came from a manager's task registration
+    # in plain words, for the human (summary()): what it wants, the agent's own reason, the
+    # task and its latest progress. The agent's words are its claim; `detail` is what runs
+    about: dict | None = None
 
     def view(self):
         return asdict(self)
@@ -189,6 +192,61 @@ def describe(tool, tool_input):
                      + (f" [in {tool_input['cwd']}]" if tool_input.get("cwd") else "")
                      + f":\n{tool_input.get('command', '')}", ascii_only=True)
     return _full(f"{tool} {json.dumps(tool_input, indent=1)}")
+
+
+def _host(text):
+    try:
+        return urlparse(str(text)).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _short(text, limit):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def summary(tool, tool_input, violations=(), about=None):
+    """A request in plain words, for the human deciding: `what` it would do, `why` (the
+    agent's own description of it, when the tool has one), `blocked` (the hosts or paths the
+    sandbox refused), and the task's title and latest progress (`about`, from the agent).
+    Derived from the request itself, never written by a model: the literal `detail` is
+    still what's approved."""
+    i = tool_input if isinstance(tool_input, dict) else {}
+    path = str(i.get("file_path") or i.get("notebook_path") or "")
+    if tool == "Bash":
+        what = ("run a command outside its sandbox" if i.get("dangerouslyDisableSandbox")
+                else "run a command")
+    elif tool == "mcp__lab__start_run":
+        what = f"start a long run ({_short(i.get('name') or 'run', 60)})"
+    elif tool == "WebFetch":
+        what = f"open a page on {_host(i.get('url')) or 'the web'}"
+    elif tool == "WebSearch":
+        what = "search the web for " + _short(i.get("query"), 80)
+    elif tool == "Read":
+        what = f"read {path}"
+    elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        what = f"change {path}"
+    elif tool == "Monitor" and isinstance(i.get("ws"), dict):
+        what = f"open a live connection to {_host(i['ws'].get('url')) or 'an address'}"
+    elif tool == "Monitor":
+        what = "watch a command's output"
+    elif tool == "Workflow":
+        what = "start a workflow of sub-agents (more Claude sessions on the member's seat)"
+    else:
+        what = f"use {tool}"
+    why = i.get("description") or (i.get("prompt") if tool == "WebFetch" else None)
+    blocked = []
+    for v in violations or ():
+        m = _VIOLATION_HOST.search(str(v))
+        if m and m.group(1) not in blocked:
+            blocked.append(m.group(1))
+    a = about if isinstance(about, dict) else {}
+    out = {"what": what, "why": _short(why, 200) if why else None,
+           "blocked": blocked[:5] or None,
+           "task": _short(a.get("task"), 200) if a.get("task") else None,
+           "progress": _short(a.get("progress"), 300) if a.get("progress") else None}
+    return {k: v for k, v in out.items() if v}
 
 
 # ── the broker ───────────────────────────────────────────────────────────────
@@ -335,7 +393,7 @@ class Broker:
 
     # requests
     def submit(self, agent, human, tool, tool_input, task_id=None, violations=(),
-               role="worker") -> Request:
+               role="worker", about=None) -> Request:
         """File a request. For a worker's task registered by a manager, the registered
         requester is asked (the worker's claim only counts for unregistered tasks). A
         manager's own request goes to the member it names, if they may use that manager."""
@@ -363,7 +421,8 @@ class Broker:
             options=grant_options(tool, tool_input, violations),
             created=_iso(t),
             expires=_iso(t + dt.timedelta(seconds=int(timeout))) if timeout else None,
-            manager=manager, requester_confirmed=confirmed)
+            manager=manager, requester_confirmed=confirmed,
+            about=summary(tool, tool_input, violations, about))
         with self._lock:
             self._save(req)
         self._notify(req)

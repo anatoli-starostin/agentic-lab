@@ -59,7 +59,7 @@ def app(broker: Broker, tokens: dict[str, str]):
             d = await body(request)
             req = broker.submit(agent, d["human"], d["tool"], d.get("input") or {},
                                 task_id=d.get("task_id"), violations=d.get("violations") or [],
-                                role=role(agent))
+                                role=role(agent), about=d.get("about"))
         except (BrokerError, KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse(req.view())
