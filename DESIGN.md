@@ -344,14 +344,22 @@ every VM, and lets one member at a time use each VM.
   powers, with `idle_stop_min` above 0. On it run only workers, `access: dedicated`, at most
   one per member, each with its own `port:` (the tailnet must let managers and the secretary
   reach those ports). Members' keys, grants and seats work as for any dedicated worker.
+  The workers are best described once, in a `pools:` section: every member listed gets
+  a worker `<host>-<member>` on each of the pool's hosts (8770 for the first, then 8780,
+  8781...), with the pool's grants, and their GitHub identity: the pool's `github:` for
+  them, else their manager's. A VM is one line; a member, one word:
   ```yaml
+  pools:
+    h100:
+      members: [alice, bob]            # pool-h100-1-alice (8770), pool-h100-1-bob (8780)...
+      grants: [{domain: pypi.org}]
+      github: {bob: bob-bot}           # optional; default: the member's manager's
   hosts:
     pool-h100-1: {kind: cloud, provider: nebius, instance: computeinstance-…,
                   idle_stop_min: 30, pool: h100}
-  agents:
-    pool-h100-1-alice: {role: worker, human: alice, host: pool-h100-1}              # 8770
-    pool-h100-1-bob:   {role: worker, human: bob,   host: pool-h100-1, port: 8780}
   ```
+  (Workers of a pool may also be written out in `agents:` instead; a worker made both
+  ways is an error.)
 - **The secretary assigns them**, as members ask in Slack ("I need a shared VM", "power on
   two shared VMs for me", "give it back"): `shared_vms` claim / release / status. A claim is
   all or none, and running free VMs go first; the stopped ones it takes are powered on.
@@ -870,6 +878,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-11-12 | **One memory: Claude Code's.** A manager's memory loads in its member's channel threads too, not in a guest's turn, and per member on a shared manager; the lab's own `recall`/`remember` notes are moved into it. |
 | 2026-10-22 | **Hosts that missed a deploy catch up automatically** (#61), to the commit of `main` the rest of the lab runs: triggered by the secretary, deferred while tasks are active, 3 attempts then admins are told; `auto_catch_up: false` to opt out. |
 | 2026-11-30 | **Shared VMs** (§4.6): a pool of cloud VMs with one worker per member on each, taken in turns. The secretary assigns them under a lock (never one VM to two members), the workers take tasks only with the VM's lease, and a VM goes back to the pool when it's stopped. |
+| 2026-11-30 | **A pool's workers are described once** (`pools:`), made for each of its hosts when lab.yaml is read: 100 shared VMs are 100 lines, not thousands. |
 
 ## 14. Open questions
 
