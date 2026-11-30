@@ -26,7 +26,8 @@ from ..policy.grants import Grant
 # The lab tools are auto-allowed on purpose (allowed_tools); the SDK warns that the
 # permission callback then won't see them. That is the intent: silence it.
 warnings.filterwarnings("ignore", message="can_use_tool will not be invoked")
-from ..worker.runner import (NoChannelApprover, _grant_line, allowed_without_asking,
+from ..worker.runner import (ASK_IN_WORDS, NO_TERMINAL_TOOLS, NoChannelApprover,
+                             _grant_line, allowed_without_asking,
                              sandbox_violations)
 from . import tools as lab_tools
 
@@ -206,6 +207,8 @@ class Brain:
                 return PermissionResultDeny(message=(
                     "This conversation is with a guest: no tools. Answer from what you know, "
                     "or suggest their own manager for real work."))
+            if tool_name in NO_TERMINAL_TOOLS:          # never an approval: ask in words
+                return PermissionResultDeny(message=ASK_IN_WORDS["manager"])
             if (tool_name in lab_tools.LAB_TOOLS or tool_name in tool_grants
                     or allowed_without_asking(tool_name, tool_input)):
                 return PermissionResultAllow()
@@ -245,7 +248,7 @@ class Brain:
                 can_use_tool=can_use_tool,
                 mcp_servers={} if guest else {"lab": lab_tools.build(ctx)},
                 allowed_tools=[] if guest else list(lab_tools.LAB_TOOLS),
-                disallowed_tools=BUILTIN_TOOLS if guest else [],
+                disallowed_tools=BUILTIN_TOOLS if guest else list(NO_TERMINAL_TOOLS),
                 system_prompt={"type": "preset", "preset": "claude_code",
                                "append": system_prompt(self.agent_id, self.lab_name,
                                                        max(1, round(budget / 60)))

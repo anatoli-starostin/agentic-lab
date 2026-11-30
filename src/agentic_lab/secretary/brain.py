@@ -17,7 +17,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKCli
 from ..eventlog import TurnClock, tool_summary
 
 from ..manager.workers import WorkerError
-from ..worker.runner import allowed_without_asking
+from ..worker.runner import ASK_IN_WORDS, NO_TERMINAL_TOOLS, allowed_without_asking
 
 warnings.filterwarnings("ignore", message="can_use_tool will not be invoked")
 
@@ -439,6 +439,8 @@ class SecretaryBrain:
                 if tool_name in ONBOARDING_TOOLS:
                     return PermissionResultAllow()
                 return PermissionResultDeny(message="Onboarding: only the onboarding tools.")
+            if tool_name in NO_TERMINAL_TOOLS:
+                return PermissionResultDeny(message=ASK_IN_WORDS["secretary"])
             if tool_name in LAB_TOOLS or allowed_without_asking(tool_name, tool_input):
                 return PermissionResultAllow()
             return PermissionResultDeny(message=(

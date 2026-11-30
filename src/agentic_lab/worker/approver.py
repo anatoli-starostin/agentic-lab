@@ -33,6 +33,15 @@ def _explain(decision):
     return msg + " Don't retry the same thing; find another way, or report it in finish_task."
 
 
+def about(task):
+    """The task, for the human deciding: its instruction's first line and its latest
+    progress line (none for a manager's own request)."""
+    first = (str(getattr(task, "instruction", "") or "").strip().splitlines() or [""])[0]
+    progress = getattr(task, "progress", None) or []
+    last = (progress[-1] or {}).get("message") if progress and isinstance(progress[-1], dict) else None
+    return {k: v for k, v in (("task", first[:200]), ("progress", (last or "")[:300])) if v}
+
+
 class BrokerApprover:
     def __init__(self, url, token, timeout_s=None):
         """`timeout_s`: how long the agent waits at most (None: until the human answers;
@@ -52,7 +61,7 @@ class BrokerApprover:
             async with httpx2.AsyncClient(headers=self.headers, timeout=POLL_WAIT_S + 10) as c:
                 r = await c.post(f"{self.url}/v1/requests", json={
                     "task_id": task.id, "human": task.requester, "tool": tool_name,
-                    "input": tool_input, "violations": violations})
+                    "input": tool_input, "violations": violations, "about": about(task)})
                 r.raise_for_status()
                 req = r.json()
                 if filed is not None:           # the caller keeps the id (recovery, #58)

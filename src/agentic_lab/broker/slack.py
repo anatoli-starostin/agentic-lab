@@ -18,7 +18,7 @@ from slack_sdk.socket_mode.request import SocketModeRequest
 from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web.async_client import AsyncWebClient
 
-from .core import PENDING, TRUNCATED, Broker, BrokerError, Request, visible
+from .core import PENDING, TRUNCATED, Broker, BrokerError, Request, summary, visible
 
 log = logging.getLogger("agentic_lab.broker.slack")
 
@@ -47,6 +47,11 @@ def _plain(text):
                                         "emoji": False}}
 
 
+def _bare(text):
+    """No Slack markup characters in a phrase put inside *bold*."""
+    return str(text).replace("*", "").replace("~", "").replace("`", "'")
+
+
 def _escape(text):
     """For Slack's notification text: no markup, no mentions."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -57,13 +62,21 @@ def request_blocks(req: Request):
     until = (dt.datetime.fromisoformat(req.expires).strftime("%H:%M UTC")
              if req.expires else None)          # None: no timeout, it waits for you
     task = f" (task `{req.task_id}`)" if req.task_id else ""
+    ab = req.about or summary(req.tool, {}, req.violations)   # one filed before #126
     blocks = [
         {"type": "section", "text": {"type": "mrkdwn",
-         "text": f"*{req.agent}* asks "
-                 + ("to start a long run" if req.tool == "mcp__lab__start_run"
-                    else "to do something outside its sandbox") + f"{task}:"}},
-        *_literal(req.detail),
+         "text": f"*{req.agent}* wants to *{_escape(_bare(ab.get('what') or 'act'))}*{task}"
+                 + "." + (f" Its sandbox doesn't allow {_escape(', '.join(ab['blocked']))}."
+                          if ab.get("blocked") else "")}},
     ]
+    # the agent's own words: plain text (no markup or links), and said to be its words
+    said = [f"{k}: {ab[key]}" for key, k in (("why", "Why"), ("task", "Task"),
+                                              ("progress", "Latest progress")) if ab.get(key)]
+    if said:
+        blocks.append(_plain("\n".join(said)))
+        blocks.append({"type": "context", "elements": [{"type": "plain_text", "emoji": False,
+                       "text": "In the agent's own words. What would actually run is below."}]})
+    blocks += [_plain("Exactly what it would do:"), *_literal(req.detail)]
     shown_in_full = TRUNCATED not in req.detail
     if req.violations:
         blocks.append(_plain("Sandbox refused: " + "; ".join(req.violations)))
