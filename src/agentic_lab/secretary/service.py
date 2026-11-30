@@ -17,6 +17,7 @@ import logging
 import os
 import tempfile
 
+import httpx2
 import uvicorn
 import yaml
 
@@ -36,6 +37,7 @@ from . import home as H
 from . import onboarding as O
 from . import catchup as CU
 from . import overview as OV
+from . import pool as PL
 from . import power as P
 from . import visibility as V
 from .status import check_seat, collect, manager_status
@@ -46,6 +48,7 @@ from types import SimpleNamespace
 CONFIG = "~/.config/agentic-lab"
 STATE = "~/.local/state/agentic-lab"
 COLLECT_EVERY_S = 15
+POOL_GRACE_MIN = 10         # a shared VM found stopped this long after it was given: freed
 CHECK_MIN_GAP_S = 60            # the web UI's "check now": at most once a minute per seat
 log = logging.getLogger("agentic_lab.secretary")
 
@@ -81,6 +84,8 @@ class Secretary:
     """The secretary's Slack side: answers members, asks them for secrets, posts notices."""
     via = "in Slack"            # how members reach it; the console says so (#41)
     onboardings = None          # newcomers being onboarded (onboarding.py), once serving
+    pool = None                 # shared VMs' assignments (pool.py), once serving
+    on_pool_change = None       # () -> awaitable: tell the managers (serve() sets it)
 
     def __init__(self, lab, latest, workers, brain, state, slack=None):
         self.lab, self.latest, self.workers = lab, latest, workers
@@ -95,6 +100,7 @@ class Secretary:
         self.intake_url = f"http://{name}:{INTAKE_PORT}"
         self.intake = Intake(os.path.expanduser(STATE))     # the same store the intake serves
         self.onboardings = O.Onboardings(f"{STATE}/onboarding.json")
+        self.pool = PL.Assignments(os.path.expanduser(f"{STATE}/pool.json"))
 
     def ctx(self, human=None, conv=None):
         """The tools' view of the lab, for one turn on behalf of `human` (a lab member), in
@@ -110,6 +116,9 @@ class Secretary:
             power=lambda host, action: self.power(host, action, f"asked by {who} {self.via}",
                                                   asked_by=human),
             host_of=lambda agent: P.host_of(self.lab, agent),
+            shared_vms=lambda action, count=1, pool=None, host=None, member=None,
+            force=False: self.shared_vms(action, member or human, count=count, pool=pool,
+                                         host=host, force=force, asked_by=human),
             member_secret=lambda action, name=None, member=None: self.member_secret(
                 action, name, member or human, asked_by=human, conv=conv),
             power_history=lambda host=None, hours=48: self.power_history(host, hours),
@@ -563,6 +572,16 @@ class Secretary:
         if self.is_admin(asked_by):
             return None
         verb = "on" if action == "on" else "off"
+        if self.lab.pool_of(host):          # a shared VM: its holder's while it's on
+            holder = self.pool.holder(host) if self.pool is not None else None
+            if verb == "on":
+                return (f"refused: {host} is a shared VM (pool {self.lab.pool_of(host)}): "
+                        "it's powered on by giving it to someone. Use shared_vms claim.")
+            if holder == asked_by:
+                return None
+            return (f"refused: {host} is a shared VM, "
+                    + (f"{self._name(holder)}'s now" if holder else "nobody's now")
+                    + f": only its holder or an admin ({self.admins()}) may power it off.")
         mine = P.owner(self.lab, host)
         if mine is None:
             return (f"refused: {host} isn't dedicated to one member "
@@ -606,6 +625,13 @@ class Secretary:
                             member=asked_by, why=why)
         verb = "on" if action == "on" else "off"
         note = ""
+        if verb == "off" and self.lab.pool_of(host) and self.pool is not None:
+            gone = self.pool.release(None, [host])      # stopped: back to the pool
+            if gone:
+                note = "It's back in the pool of shared VMs."
+                if self.events is not None:
+                    self.events.add("pool", f"{host} back in the pool (stopped)", host=host)
+                await self._pool_changed()
         hook = getattr(self, "on_power_on", None)
         if action == "on" and hook is not None:
             try:
@@ -614,6 +640,139 @@ class Secretary:
                 log.exception("catch-up on boot of %s", host)
         await self.announce(f":electric_plug: {host} powering {verb} ({why}).")
         return f"{host}: powering {verb}; it takes a minute or two" + (f". {note}" if note else "")
+
+    # ── shared VMs (pool.py) ─────────────────────────────────────────────────
+
+    def _name(self, member):
+        return (self.lab.humans.get(member) or {}).get("name") or member
+
+    def _power_states(self):
+        hosts = ((self.latest or {}).get("state") or {}).get("hosts") or {}
+        return {h: (v or {}).get("state") for h, v in hosts.items() if (v or {}).get("state")}
+
+    async def _pool_changed(self):
+        hook = getattr(self, "on_pool_change", None)
+        if hook is not None:
+            try:
+                await hook()
+            except Exception:
+                log.exception("telling the managers about the shared VMs")
+
+    def pool_rows(self):
+        return PL.table(self.lab, self.pool.read() if self.pool is not None else {},
+                        self._power_states())
+
+    async def shared_vms(self, action, member, count=1, pool=None, host=None, force=False,
+                         asked_by=None):
+        """Shared VMs (pool.py): `status`, `claim` `count` for `member`, or `release` theirs
+        (`host`, or all). Members act for themselves; admins for anyone."""
+        if action == "status":
+            return PL.describe(self.pool_rows(), asked_by)
+        if action not in ("claim", "release"):
+            return "action must be status, claim or release"
+        if member not in self.lab.humans:
+            return f"no member {member!r} in lab.yaml"
+        if member != asked_by and asked_by is not None and not self.is_admin(asked_by):
+            return (f"refused: members get and give back shared VMs for themselves; for "
+                    f"someone else, an admin ({self.admins()}).")
+        if action == "claim":
+            return await self._claim(member, int(count or 1), pool, asked_by)
+        return await self._release(member, host, force, asked_by)
+
+    async def _claim(self, member, count, pool, asked_by):
+        power = self._power_states()
+        try:
+            took = self.pool.claim(self.lab, member, count, pool, by=asked_by, power=power)
+        except PL.PoolError as e:
+            return f"couldn't: {e}"
+        name, lines = self._name(member), []
+        for h in took:
+            w = self.lab.pool_worker(h, member)
+            if self.events is not None:
+                self.events.add("pool", f"{h} given to {name}", host=h, member=member,
+                                by=asked_by)
+            if power.get(h) == "RUNNING":
+                try:        # the others' leases first: never two holders at once
+                    for other in self.lab.agents:
+                        a = self.lab.agents[other]
+                        if (a.get("host") == h and a.get("role") == "worker"
+                                and other != w):
+                            await self.workers.call(other, "pool_lease", {"active": False},
+                                                    retries=0)
+                    await self.workers.call(w, "pool_lease", {"active": True}, retries=0)
+                    lines.append(f"{h}: ready now; tasks go to worker {w}")
+                except Exception as e:
+                    log.warning("lease of %s for %s: %s", h, member, e)
+                    lines.append(f"{h}: running; worker {w} takes tasks within a minute")
+                continue
+            if power.get(h) == "STARTING":      # on its way up already
+                lines.append(f"{h}: starting (a few minutes); then tasks go to worker {w}")
+                continue
+            r = await self.power(h, "on", f"shared VM for {name}")
+            if r.startswith("couldn't"):
+                self.pool.release(member, [h])
+                lines.append(f"{h}: {r}; not given")
+            else:
+                lines.append(f"{h}: powering on (a few minutes); then tasks go to worker {w}")
+        await self._pool_changed()
+        given = [ln for ln in lines if not ln.endswith("not given")]
+        return (f"Gave {name} {len(given)} shared VM(s) of {len(took)} taken:\n"
+                + "\n".join(f"- {ln}" for ln in lines)
+                + "\nEach is theirs until it's stopped (idle "
+                + ", ".join(sorted({str(self.lab.hosts[h].get('idle_stop_min')) for h in took}))
+                + " min, or released). Their manager sends tasks to that worker.")
+
+    async def _release(self, member, host, force, asked_by):
+        held = self.pool.of(member)
+        name = self._name(member)
+        if host:
+            if host not in held:
+                return f"{host} isn't {name}'s (theirs: {', '.join(held) or 'none'})"
+            held = [host]
+        if not held:
+            return f"{name} has no shared VM."
+        power, out = self._power_states(), []
+        for h in held:
+            w = self.lab.pool_worker(h, member)
+            if power.get(h) in ("RUNNING", "STARTING") and w:
+                try:        # no new task from here on; what's there is in the reading
+                    hl = await self.workers.call(w, "pool_lease", {"active": False}, retries=0)
+                except Exception as e:
+                    hl = None
+                    log.warning("taking the lease of %s from %s: %s", h, w, e)
+                prev = (((self.latest or {}).get("state") or {}).get("agents") or {}).get(w, {})
+                why = hl and P.worker_busy(self.lab.display_name(w), {
+                    "queue": hl.get("tasks"), "runs": hl.get("runs"),
+                    "keep_awake": hl.get("keep_awake"), "gpus": hl.get("gpus"),
+                    "gpu_processes": hl.get("gpu_processes"),
+                    "gpu_recent_max": prev.get("gpu_recent_max"),
+                    "gpu_readings": prev.get("gpu_readings")})
+                # running, and its worker can't say what releasing it would interrupt
+                # (a VM still starting has nothing on it yet)
+                if hl is None and not force and power.get(h) == "RUNNING":
+                    out.append(f"{h}: kept: I couldn't reach {w} to see whether it's busy. "
+                               "Releasing it anyway stops it, with whatever runs there: "
+                               "only once they confirm, release with force.")
+                    continue
+                if why and not force:
+                    try:
+                        await self.workers.call(w, "pool_lease", {"active": True}, retries=0)
+                    except Exception:
+                        log.exception("giving %s its lease back", w)
+                    out.append(f"{h}: kept: it's busy ({why}). Releasing it stops it and loses "
+                               "that work: only once they confirm, release with force.")
+                    continue
+            self.pool.release(member, [h])
+            if self.events is not None:
+                self.events.add("pool", f"{h} released by {name}", host=h, member=member,
+                                by=asked_by)
+            if power.get(h) in ("RUNNING", "STARTING"):
+                r = await self.power(h, "off", f"shared VM released by {name}")
+                out.append(f"{h}: released, {r}")
+            else:
+                out.append(f"{h}: released")
+        await self._pool_changed()
+        return "\n".join(out)
 
     async def member_secret(self, action, name, member, asked_by=None, conv=None):
         """A member's own keys for outside services (member_env.py): `list` (names and
@@ -1190,6 +1349,7 @@ async def serve(lab_path, host, port):
             except P.PowerError as e:
                 hosts_power[host] = {"state": "unknown", "error": str(e)[:200]}
         power = {h: v.get("state") for h, v in hosts_power.items() if v.get("state")}
+        await pool_check(power)
         for host in idle.candidates(lab, latest["state"] or {"agents": {}}, power=power):
             if hosts_power.get(host, {}).get("state") != "RUNNING":
                 continue
@@ -1231,6 +1391,51 @@ async def serve(lab_path, host, port):
         except Exception:
             log.exception("catching up hosts failed")
         await intake_watch()
+
+    async def pool_check(power):
+        """Shared VMs found stopped (by anything: the provider's console, a crash) go back
+        to the pool, a while after they were given (a claim starts a stopped VM); and the
+        managers hear where things stand."""
+        now = dt.datetime.now(dt.timezone.utc)
+        for h, v in sec.pool.read().items():
+            try:
+                since = dt.datetime.fromisoformat(v.get("since"))
+            except (TypeError, ValueError):
+                since = now - dt.timedelta(hours=1)
+            if (power.get(h) == "STOPPED" and now - since > dt.timedelta(minutes=POOL_GRACE_MIN)
+                    and sec.pool.release(None, [h])):
+                log.info("shared VM %s found stopped: back in the pool", h)
+                if sec.events is not None:
+                    sec.events.add("pool", f"{h} back in the pool (found stopped)", host=h)
+        await push_pool()
+
+    async def push_pool():
+        """Every manager learns the shared VMs' state (its /v1/pool; an older one ignores
+        it)."""
+        if not lab.pools():
+            return
+        body = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                "rows": sec.pool_rows()}
+
+        async def one(m, token):
+            name, port = lab.address(m)
+            try:
+                async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"},
+                                              timeout=httpx2.Timeout(10, connect=3)) as c:
+                    await c.post(f"http://{name}:{port}/v1/pool", json=body)
+            except httpx2.HTTPError:
+                pass                # off, or an older manager: it hears next round
+        await asyncio.gather(*(one(m, t) for m, t in managers.items()))
+
+    async def pool_reconcile():
+        """Each worker on a shared VM holds the lease exactly when the VM is its member's."""
+        for w, want in PL.mismatches(lab, sec.pool.read(), latest["state"]):
+            try:
+                await workers.call(w, "pool_lease", {"active": want}, retries=0)
+                latest["state"]["agents"][w]["pool"] = {"active": want}
+                log.info("lease of %s: %s", w, "given" if want else "taken")
+            except Exception as e:
+                log.warning("lease of %s (%s): %s", w, want, e)
 
     booting = {}                    # host -> its catch-up on boot (a task)
 
@@ -1287,6 +1492,7 @@ async def serve(lab_path, host, port):
                                                 own=(sec_id, usage))
                 await sec.timeout_zones(latest["state"])
                 P.note_gpu(latest["state"])     # a GPU is idle only after several 0% readings
+                await pool_reconcile()          # shared VMs: leases follow the assignments
                 if rounds["n"] % 4 == 0:
                     await check_power()
                 rounds["n"] += 1
@@ -1302,6 +1508,7 @@ async def serve(lab_path, host, port):
                                        if idle.idle_since.get(h) else None),
                         "stale": stale.get(h)}
                     for h in lab.hosts}
+                latest["state"]["pools"] = sec.pool_rows()
                 OV.annotate(latest["state"], lab, sec_host, prev)    # one status for all views
                 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(snapshot_path))
                 with os.fdopen(fd, "w") as f:
@@ -1331,6 +1538,7 @@ async def serve(lab_path, host, port):
                     ManagerState(os.path.expanduser(f"{STATE}/chat")))
     sec.events = events
     sec.on_power_on = on_power_on
+    sec.on_pool_change = push_pool
     slack_env = _env_file(_read_secret(f"{CONFIG}/slack.env"))
     if slack_env.get("SLACK_BOT_TOKEN") and slack_env.get("SLACK_APP_TOKEN"):
         members = {(h or {}).get("slack_user"): hid for hid, h in lab.humans.items()

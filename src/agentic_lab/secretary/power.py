@@ -206,7 +206,9 @@ def layout(lab):
         sec = any(a.get("role") == "secretary" and a.get("host") == host
                   for a in lab.agents.values())
         whose = (f"{(lab.humans.get(mine) or {}).get('name') or mine}'s" if mine else
-                 "the secretary's" if sec else "shared")
+                 "the secretary's" if sec else
+                 f"a shared VM of pool {h['pool']}: shared_vms says whose" if h.get("pool")
+                 else "shared")
         agents = [f"{lab.display_name(aid)} ({a.get('role')})"
                   for aid, a in lab.agents.items() if a.get("host") == host]
         lines.append(f"- {host} ({where}, {whose}): " + (", ".join(agents) or "no agents"))

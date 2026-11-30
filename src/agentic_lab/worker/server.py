@@ -10,6 +10,8 @@ One process, run as the agent's own Unix user by a system service. It:
 """
 import asyncio
 import base64
+import datetime as dt
+import json
 import hmac
 import logging
 import os
@@ -68,6 +70,42 @@ class Access:
         raise AccessError("unknown token")
 
 
+def boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+class Lease:
+    """A worker on a shared VM (secretary/pool.py) works only while it holds the VM's lease,
+    set by the secretary. Kept in a file so a restart of the worker doesn't change it, but
+    only for this boot: a VM that was stopped went back to the pool, so after a boot no
+    worker holds it until the secretary says whose it is now. No file, one that can't be
+    read, or one from another boot: no lease (a worker that doesn't know refuses)."""
+
+    def __init__(self, path, host=None, boot=boot_id):
+        self.path, self.host, self._boot = path, host, boot
+
+    @property
+    def active(self):
+        try:
+            with open(self.path) as f:
+                d = json.load(f)
+            return d.get("active") is True and d.get("boot") == self._boot()
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def set(self, active):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"active": bool(active), "boot": self._boot(),
+                       "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}, f)
+        os.replace(tmp, self.path)
+
+
 def _requester(store, task_id):
     try:
         return store.get(task_id).requester
@@ -117,9 +155,10 @@ def write_inbox_file(workdir, name, b64):
 
 def build_mcp(agent_id, store: T.TaskStore, access: Access, guardrails, health=None,
               usage=None, workdir=None, events=None, check=None, runs=None, github=None,
-              live=None):
+              live=None, lease=None):
     """The worker's MCP server. `guardrails()` returns its current settings and grants;
-    `check()` probes the seat's limits now; `runs`: its RunStore (long runs)."""
+    `check()` probes the seat's limits now; `runs`: its RunStore (long runs); `lease`: a
+    Lease if it runs on a shared VM (it takes tasks only while it holds it)."""
     mcp = MCPServer(name=f"agentic-lab worker {agent_id}",
                     instructions="Submit tasks to this worker and follow them.")
 
@@ -144,6 +183,11 @@ def build_mcp(agent_id, store: T.TaskStore, access: Access, guardrails, health=N
                     project: str | None = None) -> dict:
         c = who(ctx, writes=True)
         with submitting:
+            if lease is not None and not lease.active:
+                raise ToolError(f"{agent_id} is on a shared VM ({lease.host}) that isn't "
+                                "assigned to its member now: the member asks the secretary "
+                                "for a shared VM first (e.g. \"I need a shared VM\"), then "
+                                "the task goes to the worker on the VM they're given.")
             if time.monotonic() < stopping["until"]:
                 if stopping["why"] == "update":
                     raise ToolError(f"{agent_id}'s machine missed a deploy while it was off "
@@ -254,9 +298,24 @@ def build_mcp(agent_id, store: T.TaskStore, access: Access, guardrails, health=N
             stopping["why"] = "update" if reason == "update" else "stop"
         return await health_now()
 
+    @mcp.tool(description="For the secretary, on a shared VM: give this worker the VM "
+              "(active true: it takes tasks) or take it away (false: it refuses new ones), "
+              "then report health as health_check does. Every task submitted before is in "
+              "the report; none after it gets in without the lease.")
+    async def pool_lease(active: bool, ctx: Context) -> dict:
+        if not who(ctx).readonly:
+            raise ToolError("access denied: only the secretary assigns shared VMs")
+        if lease is None:
+            raise ToolError(f"{agent_id} isn't on a shared VM")
+        with submitting:
+            lease.set(active)
+        return await health_now()
+
     async def health_now():
         # nvidia-smi can take seconds: not in the event loop serving the other calls
         h = await asyncio.to_thread(health or default_health, agent_id, store)
+        if lease is not None:
+            h["pool"] = {"host": lease.host, "active": lease.active}
         if github is not None:
             h["github"] = github()          # identities that don't work right now (#64)
         from ..configrepo import applied_versions

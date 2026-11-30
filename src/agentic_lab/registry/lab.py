@@ -28,6 +28,7 @@ USER_PREFIX = "lab-"
 _AGENT_ID = re.compile(r"^[a-z][a-z0-9-]*$")
 _UNIX_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _HOST_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_POOL = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 _DNS_NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$")
 _WORKDIR = re.compile(r"^(~/|/)[A-Za-z0-9._/-]*$")
 
@@ -87,7 +88,10 @@ _HOST = {"kind": (str, True), "provider": (str, False), "instance": (str, False)
          # Linux users here who may read its agents' working folders (#43; lab-readers)
          "readers": (list, False),
          # a machine its owner switches off (a home PC): not answering is "off", not a problem
-         "may_be_off": (bool, False)}
+         "may_be_off": (bool, False),
+         # a shared VM of this pool: one worker per member on it, one member at a time,
+         # assigned by the secretary (secretary/pool.py)
+         "pool": (str, False)}
 _GITHUB = {"accounts": (dict, True)}
 # a bot account (a GitHub machine user) an agent acts as
 # a GitHub identity: a bot account (a machine user, with a fine-grained token), or a GitHub
@@ -224,6 +228,24 @@ class Lab:
         a = self.github_accounts.get(account) or {}
         return a.get("email") or f"{self.github_login(account)}@users.noreply.github.com"
 
+    def pool_of(self, host_id):
+        """The pool a host is a shared VM of (secretary/pool.py), or None."""
+        return (self.hosts.get(host_id) or {}).get("pool")
+
+    def pools(self):
+        """{pool: [its hosts, in lab.yaml's order]}."""
+        out = {}
+        for hid, h in self.hosts.items():
+            if (h or {}).get("pool"):
+                out.setdefault(h["pool"], []).append(hid)
+        return out
+
+    def pool_worker(self, host_id, member):
+        """`member`'s worker on the shared VM `host_id` (None if they have none there)."""
+        return next((aid for aid, a in self.agents.items()
+                     if (a or {}).get("host") == host_id and a.get("role") == "worker"
+                     and a.get("human") == member), None)
+
     def display_name(self, agent_id):
         """How humans see the agent (Slack, web UI, how it introduces itself)."""
         return self.agents[agent_id].get("display_name") or agent_id
@@ -340,6 +362,15 @@ def check(lab: Lab, today: dt.date | None = None):
         for r in h.get("readers") or []:
             if not isinstance(r, str) or not _UNIX_USER.match(r):
                 E(where, f"readers: {r!r} isn't a Linux user name")
+        if "pool" in h:
+            if not isinstance(h["pool"], str) or not _POOL.match(h["pool"]):
+                E(where, "pool is a name: lowercase letters, digits and '-'")
+            if not (h.get("kind") == "cloud" and prov in POWERED and h.get("instance")):
+                E(where, "a shared VM (pool:) is a cloud host the secretary powers: kind: "
+                         f"cloud, provider ({', '.join(POWERED)}) and instance")
+            if not (isinstance(stop, int) and stop > 0):
+                E(where, "a shared VM (pool:) needs idle_stop_min above 0: stopping it is "
+                         "what gives it back to the pool")
         if h.get("idle_stop_with_managers") is True:
             W(where, "idle_stop_with_managers: true is the default (managers never keep a "
                      "host on); only false changes anything")
@@ -487,6 +518,28 @@ def check(lab: Lab, today: dt.date | None = None):
             owner = a.get("human")
             if not any(lab.agents[m].get("human") == owner for m in roles.get("manager", [])):
                 W(f"agents.{aid}", f"dedicated to {owner!r}, who has no manager to submit tasks")
+
+    for hid, h in lab.hosts.items():         # shared VMs: one worker per member (pool.py)
+        if not isinstance(h, dict) or not h.get("pool"):
+            continue
+        here = {aid: a for aid, a in lab.agents.items() if (a or {}).get("host") == hid}
+        seen = {}
+        for aid, a in here.items():
+            where = f"agents.{aid}"
+            if a.get("role") != "worker":
+                E(where, f"{hid} is a shared VM (pool {h['pool']}): only workers run there, "
+                         "one per member")
+                continue
+            if a.get("access", "dedicated") != "dedicated":
+                E(where, f"a worker on a shared VM ({hid}) is its member's own: access: "
+                         "dedicated (the VM is shared by taking turns, not the worker)")
+            other = seen.setdefault(a.get("human"), aid)
+            if other != aid:
+                E(where, f"{a.get('human')!r} already has {other} on {hid}: one worker per "
+                         "member per shared VM")
+        if not here:
+            W(f"hosts.{hid}", f"a shared VM (pool {h['pool']}) with no workers: no one can "
+                              "be given it")
 
     powered_aws = [h for h, x in lab.hosts.items()
                    if (x or {}).get("provider") == "aws" and (x or {}).get("instance")]
