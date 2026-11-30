@@ -67,3 +67,13 @@ def test_a_finished_task_with_a_question_is_for_the_manager_first():
     p = finished_prompt(SimpleNamespace(task_id="t-1", worker="w", requester="alice"),
                         {"state": "done", "result": {"summary": "Question: S3 or HF?"}})
     assert "answer it yourself" in p and "only otherwise ask the member" in p
+
+
+def test_a_monitor_of_a_command_needs_no_human_one_of_a_websocket_does():
+    from agentic_lab.worker.runner import allowed_without_asking
+    assert allowed_without_asking("Monitor", {"command": "tail -f run.log | grep loss",
+                                              "description": "loss", "timeout_ms": 60000})
+    assert not allowed_without_asking("Monitor", {"ws": {"url": "wss://anywhere.example"},
+                                                  "description": "x"})
+    assert not allowed_without_asking("Monitor", {})
+    assert not allowed_without_asking("Workflow", {"script": "x"})     # still asks

@@ -95,10 +95,16 @@ def allowed_without_asking(tool_name, tool_input):
     sandbox confines every command that runs in it (verified on a worker host: writes
     outside, unlisted hosts and the systemd bus all stay refused), so a Bash command that
     stays inside the sandbox needs no human. Only one asking to run OUTSIDE it
-    (`dangerouslyDisableSandbox`) does.
+    (`dangerouslyDisableSandbox`) does. A Monitor of a command is the same: its command
+    runs in that sandboxed shell; one of a WebSocket isn't.
     """
     if tool_name in LAB_TOOLS:
         return True
+    if tool_name == "Monitor":
+        # watching a command's output: the command runs in the same sandboxed shell as
+        # Bash. A WebSocket source (`ws`) is opened by Claude Code itself, outside the
+        # sandbox, to any address: that one still asks.
+        return not (tool_input or {}).get("ws") and bool((tool_input or {}).get("command"))
     return tool_name == "Bash" and not tool_input.get("dangerouslyDisableSandbox")
 
 
