@@ -43,3 +43,28 @@ def test_the_dashboard_says_it_is_a_last_reading():
     html = web._meter("seven_day", {**WEEK, "kept": True})
     assert "last reading: no agent on this seat is running now" in html
     assert "last reading" not in web._meter("seven_day", WEEK)
+
+
+def test_check_now_asks_running_agents_first_and_gives_up_fast_on_stopped_ones():
+    import asyncio
+    from pathlib import Path
+    from agentic_lab import registry
+    from agentic_lab.secretary import status as S
+    lab = registry.load(Path(__file__).parent.parent / "examples" / "minimal" / "lab.yaml")
+    asked = []
+
+    class Workers:
+        def known(self):
+            return ["worker-a", "worker-b"]
+
+        async def call(self, w, tool, args=None, retries=1, connect_timeout=None):
+            asked.append((w, connect_timeout))
+            if w == "worker-a":
+                raise RuntimeError("no answer")
+            return {}
+    # worker-b is the one up: asked first, and the stopped worker-a never at all
+    got = asyncio.run(S.check_seat(lab, "alice", Workers(), {}, up=["worker-b"]))
+    assert got == "worker-b" and asked == [("worker-b", S.CONNECT_S)]
+    asked.clear()           # nothing known up: lab.yaml order, a stopped machine skipped fast
+    assert asyncio.run(S.check_seat(lab, "alice", Workers(), {})) == "worker-b"
+    assert asked == [("worker-a", S.CONNECT_S), ("worker-b", S.CONNECT_S)]

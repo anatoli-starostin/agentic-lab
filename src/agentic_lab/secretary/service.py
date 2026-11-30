@@ -1570,8 +1570,11 @@ async def serve(lab_path, host, port):
             return
         at = now.isoformat(timespec="seconds")
         try:
+            up = [a for a, x in ((latest["state"] or {}).get("agents") or {}).items()
+                  if x.get("up")]
             agent = await check_seat(lab, human, workers, managers,
-                                     own=(sec_id, lambda: probe_now(usage, seat)) if seat else None)
+                                     own=(sec_id, lambda: probe_now(usage, seat)) if seat else None,
+                                     up=up)
             checks[human] = {"at": at, "agent": agent}
         except Exception as e:
             checks[human] = {"at": at, "error": f"check failed: {str(e)[:300]}"}
