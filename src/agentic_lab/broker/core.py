@@ -76,13 +76,23 @@ class Request:
 
 # ── what a request could be granted ──────────────────────────────────────────
 
-_URL = re.compile(r"\bhttps?://[^\s'\"<>]+")
+_URL = re.compile(r"\bhttps?://[^\s'\"<>;|&)`]+")    # a shell's ; | & ) ` end it
 _VIOLATION_HOST = re.compile(r"network(?:-outbound)?\s+([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?::\d+)?")
 
 
 # approved one at a time, never granted for a while: a long run outlives the session and
 # its network isn't limited
 ONE_OFF_ONLY = ("mcp__lab__start_run",)
+
+
+def allowed_host(host, allowed):
+    """Is `host` in a sandbox allow list (exact, or `*.domain` for its subdomains)?"""
+    host = host.lower()
+    for a in allowed:
+        a = str(a).lower()
+        if host == a or (a.startswith("*.") and host.endswith(a[1:])):
+            return True
+    return False
 
 
 def grant_options(tool, tool_input, violations):
@@ -266,10 +276,13 @@ class Broker:
     {"slack_user": ..., "timeout_s": ...}; `agents` maps an agent id to its lab.yaml entry
     (role, human, access). Both come from lab.yaml."""
 
-    def __init__(self, root, humans, agents=None):
+    def __init__(self, root, humans, agents=None, reachable=None):
+        """`reachable(agent)`: the hosts its sandbox already allows (lab.yaml's standing
+        grants, its GitHub hosts, the tailnet): never offered as grants again."""
         self.root = root
         self.humans = humans
         self.agents = agents or {}
+        self.reachable = reachable
         self.req_dir = os.path.join(root, "requests")
         self.grant_dir = os.path.join(root, "grants")
         self.task_dir = os.path.join(root, "tasks")
@@ -428,7 +441,7 @@ class Broker:
             id=f"r-{t.strftime('%Y%m%d%H%M%S%f')}{secrets.token_hex(3)}", agent=agent,
             task_id=task_id, human=human, tool=tool, detail=describe(tool, tool_input),
             violations=list(violations or [])[-5:],
-            options=grant_options(tool, tool_input, violations),
+            options=self._new_only(agent, grant_options(tool, tool_input, violations)),
             created=_iso(t),
             expires=_iso(t + dt.timedelta(seconds=int(timeout))) if timeout else None,
             manager=manager, requester_confirmed=confirmed,
@@ -537,6 +550,19 @@ class Broker:
     def _add_grants(self, agent, grants):
         current = self.grants(agent)
         self._write(self._grant_path(agent), current + grants)
+
+    def _new_only(self, agent, options):
+        """`options` without the hosts the agent can already reach: its sandbox's own (a
+        URL in a command is offered even when it's allowed, e.g. the data bucket's
+        endpoint), and its active grants."""
+        have = set()
+        if self.reachable is not None:
+            try:
+                have |= set(self.reachable(agent) or ())
+            except Exception:
+                logging.getLogger("agentic_lab.broker").exception("the hosts %s can reach", agent)
+        have |= {g["value"] for g in self.grants(agent) if g.get("kind") == "domain"}
+        return [o for o in options if not (o["kind"] == "domain" and allowed_host(o["value"], have))]
 
     def grants(self, agent, task_done=()):
         """The agent's active grants (expired ones and those of finished tasks dropped)."""

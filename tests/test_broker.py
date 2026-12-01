@@ -83,7 +83,9 @@ def test_grants(broker):
     assert [x["value"] for x in g] == ["arxiv.org"] and g[0]["granted_by"] == "alice"
     assert broker.grants("worker-a")[0]["value"] == "arxiv.org"
     assert broker.grants("worker-b") == []                  # grants are per agent
-    r2 = submit(broker, task="t-2")
+    # arxiv.org is granted now: not offered again; a new host is
+    r2 = submit(broker, task="t-2", violations=["deny network-outbound example.org:443"])
+    assert [o["value"] for o in r2.options] == ["example.org"]
     broker.decide(r2.id, "task", "U-ALICE")
     assert {x["task_id"] for x in broker.grants("worker-a")} == {None, "t-2"}
 
