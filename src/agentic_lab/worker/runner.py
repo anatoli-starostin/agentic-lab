@@ -562,8 +562,9 @@ class SdkRunner:
                                     if isinstance(x, dict))
                                 self._log("result", text[:1000], task=task.id,
                                           error=bool(b.is_error) or None)
-                                session["violations"] = (session["violations"] +
-                                                         sandbox_violations(text))[-10:]
+                                # what the latest command was refused, only: a request
+                                # (its retry outside) shows them and offers them as grants
+                                session["violations"] = sandbox_violations(text)[-10:]
                     elif isinstance(msg, RateLimitEvent) and self.usage:
                         self.usage.rate_limit(msg.rate_limit_info)
                     elif isinstance(msg, ResultMessage):
