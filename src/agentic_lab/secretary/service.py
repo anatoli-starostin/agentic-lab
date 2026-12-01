@@ -1434,12 +1434,12 @@ async def serve(lab_path, host, port):
                 pass                # off, or an older manager: it hears next round
         await asyncio.gather(*(one(m, t) for m, t in managers.items()))
 
-    async def pool_reconcile():
+    async def pool_reconcile(state):
         """Each worker on a shared VM holds the lease exactly when the VM is its member's."""
-        for w, want in PL.mismatches(lab, sec.pool.read(), latest["state"]):
+        for w, want in PL.mismatches(lab, sec.pool.read(), state):
             try:
                 await workers.call(w, "pool_lease", {"active": want}, retries=0)
-                latest["state"]["agents"][w]["pool"] = {"active": want}
+                state["agents"][w]["pool"] = {"active": want}
                 log.info("lease of %s: %s", w, "given" if want else "taken")
             except Exception as e:
                 log.warning("lease of %s (%s): %s", w, want, e)
@@ -1494,32 +1494,36 @@ async def serve(lab_path, host, port):
     async def collector():
         while not stop.is_set():
             try:
+                # the new snapshot is built whole, then swapped in at once: whatever reads
+                # it meanwhile (a Home tab, the web UI, a secretary turn) never gets one
+                # without its machines, shared VMs or statuses
                 prev = latest["state"]
-                latest["state"] = keep_readings(await collect(
+                new = keep_readings(await collect(
                     lab, workers, broker, units, managers, own=(sec_id, usage)), prev)
-                await sec.timeout_zones(latest["state"])
-                P.note_gpu(latest["state"])     # a GPU is idle only after several 0% readings
-                await pool_reconcile()          # shared VMs: leases follow the assignments
-                if rounds["n"] % 4 == 0:
-                    await check_power()
-                rounds["n"] += 1
-                if rounds["n"] % HOME_REFRESH_ROUNDS == 1:   # right after a start, then
-                    await sec.refresh_homes()               # every ~5 min
-                stale = CU.stale_info(latest["state"], sec_host,
-                                      os.path.expanduser(SA.CLONE), catch.gave_up,
-                                      catch.blocked)
-                latest["state"]["hosts"] = {
+                await sec.timeout_zones(new)
+                P.note_gpu(new)                 # a GPU is idle only after several 0% readings
+                await pool_reconcile(new)       # shared VMs: leases follow the assignments
+                stale = CU.stale_info(new, sec_host, os.path.expanduser(SA.CLONE),
+                                      catch.gave_up, catch.blocked)
+                new["hosts"] = {
                     h: {**(hosts_power.get(h) or {}), "idle_stop_min": (lab.hosts[h] or {}).get("idle_stop_min"),
                         "idle_since": (idle.idle_since.get(h).isoformat(timespec="seconds")
                                        if idle.idle_since.get(h) else None),
                         "stale": stale.get(h)}
                     for h in lab.hosts}
-                latest["state"]["pools"] = sec.pool_rows()
-                OV.annotate(latest["state"], lab, sec_host, prev)    # one status for all views
+                new["pools"] = PL.table(lab, sec.pool.read(), {
+                    h: v.get("state") for h, v in hosts_power.items() if v.get("state")})
+                OV.annotate(new, lab, sec_host, prev)    # one status for all views
+                latest["state"] = new
                 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(snapshot_path))
                 with os.fdopen(fd, "w") as f:
-                    json.dump(latest["state"], f)
+                    json.dump(new, f)
                 os.replace(tmp, snapshot_path)
+                if rounds["n"] % 4 == 0:        # power and idle stops: from the new snapshot
+                    await check_power()
+                rounds["n"] += 1
+                if rounds["n"] % HOME_REFRESH_ROUNDS == 1:   # right after a start, then
+                    await sec.refresh_homes()               # every ~5 min
             except Exception:
                 log.exception("collecting the lab's state failed")
             try:
@@ -1586,13 +1590,14 @@ async def serve(lab_path, host, port):
             checks[human] = {"at": at, "error": f"check failed: {str(e)[:300]}"}
         try:
             prev = latest["state"]
-            hosts = (latest["state"] or {}).get("hosts")
-            latest["state"] = keep_readings(await collect(
+            new = keep_readings(await collect(
                 lab, workers, broker, units, managers, own=(sec_id, usage)), prev)
-            if hosts is not None:
-                latest["state"]["hosts"] = hosts
-            OV.annotate(latest["state"], lab, sec_host, prev)
-            await sec.timeout_zones(latest["state"])
+            for key in ("hosts", "pools"):      # this round's: kept as they were
+                if (prev or {}).get(key) is not None:
+                    new[key] = prev[key]
+            OV.annotate(new, lab, sec_host, prev)
+            await sec.timeout_zones(new)
+            latest["state"] = new
         except Exception:
             log.exception("collecting after a usage check failed")
 
