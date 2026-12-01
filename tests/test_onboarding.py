@@ -311,9 +311,9 @@ def test_until_it_finishes_a_newcomer_already_in_lab_yaml_gets_only_the_onboardi
     async def views_publish(**kw):
         published.append(kw)
     sec.slack.web.views_publish = views_publish
-    sec.home_viewers, sec.latest, sec.workers = set(), {"state": {}}, None
+    sec.latest, sec.workers = {"state": {}}, None
     asyncio.run(sec.publish_home("U0DANA001"))
-    assert published == [] and not sec.home_viewers
+    assert [p["user_id"] for p in published if p["user_id"] == "U0DANA001"] == []
     asyncio.run(sec.on_message(Incoming("D-U0DANA001", None, "1", "U0DANA001", "dana",
                                         "show me the lab", True, True)))
     assert sec.turns[-1][1] is not None and "lab, as deployed" not in sec.turns[-1][0]

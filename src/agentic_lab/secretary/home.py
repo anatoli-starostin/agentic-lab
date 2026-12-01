@@ -6,7 +6,20 @@ account's usage and their tasks first), with a button to the full dashboard.
 """
 import datetime as dt
 
-from .web import LIMIT_NAMES, STATUS, WINDOWS, ago, human, resets_in
+from .web import LIMIT_NAMES, STATUS, WINDOWS, human, resets_in
+
+
+def when(iso, fmt="{date_short_pretty} at {time}"):
+    """A moment as Slack renders it, in the viewer's own time zone ("today at 00:41"):
+    unlike "3 min ago", it stays true however long Slack keeps showing the page (it shows
+    the last one pushed until the next). The fallback is UTC."""
+    try:
+        t = dt.datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return "?"
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return f"<!date^{int(t.timestamp())}^{fmt}|{t.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M} UTC>"
 
 BAR = 10                    # characters in a text meter
 MAX_TASKS = 4
@@ -42,8 +55,10 @@ def _usage(state, human_id):
             pct = round(100 * lim["utilization"])
             value = f"`{text_meter(lim['utilization'])}` *{pct}%*" + (
                 f" {icon} {word}" if lim.get("status") != "allowed" else "")
-        lines.append(f"*{title}*  {value}" + (f"  ·  resets in {left}" if left else "")
-                     + f"\n_as of {ago(lim.get('observed_at'))}, from {lim.get('from')}_")
+        lines.append(f"*{title}*  {value}"
+                     + (f"  ·  resets {when(lim['resets_at'])}" if left else "")
+                     + f"\n_as of {when(lim.get('utilization_at') or lim.get('observed_at'))}, "
+                       f"from {lim.get('from')}_")
     if not lines:
         lines.append("_No limit readings yet: they arrive while one of your agents runs._")
     tokens = acc.get("tokens_today") or {}
@@ -64,7 +79,7 @@ def _status_line(name, st):
     """An agent's or host's one status (secretary/overview.py), as the web UI says it."""
     st = st or {"word": "—", "level": "muted"}
     extra = [x for x in (st.get("hint"), st.get("reason"),
-                         f"since {ago(st['since'])}" if st.get("since") else "") if x]
+                         f"since {when(st['since'])}" if st.get("since") else "") if x]
     return f"{ICON.get(st.get('level'), '⚪')} *{name}*  {st.get('word')}" + (
         "  ·  " + "  ·  ".join(extra) if extra else "")
 
@@ -87,7 +102,7 @@ def _workers(state, human_id):
             head += f"  ·  {len(a['runs'])} long run(s)"
         recent = sorted(a.get("recent") or [], key=lambda t: t.get("requester") != human_id)
         rows = [f"`{t['state']}`  {(t.get('instruction') or '')[:70]}"
-                f"  _({t.get('requester')}, {ago(t.get('finished') or t.get('created'))})_"
+                f"  _({t.get('requester')}, {when(t.get('finished') or t.get('created'))})_"
                 for t in recent[:MAX_TASKS]]
         blocks.append(_section(head + ("\n" + "\n".join(rows) if rows else "")))
     return blocks or [_section("_No workers._")]
@@ -149,7 +164,8 @@ def view(state, human_id, dashboard_url, admin=False):
         return {"type": "home", "blocks": [_section("Collecting the lab's state…")]}
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": f"{state['lab']} · the lab"}},
-        _context(f"updated {ago(state.get('at'))}"),
+        _context(f"updated {when(state.get('at'))} · switch tabs (Messages, then Home) for "
+                 "a fresh page"),
         {"type": "section", "text": {"type": "mrkdwn", "text": "*Your Claude usage*"}},
         *_usage(state, human_id),
         {"type": "divider"},
