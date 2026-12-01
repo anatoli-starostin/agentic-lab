@@ -55,7 +55,8 @@ log = logging.getLogger("agentic_lab.secretary")
 
 INTAKE_PORT = 8771
 DASHBOARD_PORT = 8774
-HOME_REFRESH_ROUNDS = 20        # Home tabs are republished every ~5 min (20 x 15 s)
+HOME_REFRESH_ROUNDS = 20        # every member's Home tab republished every ~5 min (20 x 15 s)
+                                # and in the first round after a start
 
 
 class IntakeDown(RuntimeError):
@@ -93,7 +94,6 @@ class Secretary:
         self._locks = {}
         self.events = None
         self.on_power_on = None     # host -> what to add to the reply (a catch-up on boot)
-        self.home_viewers = set()
         self.dashboard_url = f"http://{lab.address(sec_id_of(lab))[0]}:{DASHBOARD_PORT}/"
         sec = next(a for a, x in lab.agents.items() if x.get("role") == "secretary")
         name, _ = lab.address(sec)
@@ -1152,8 +1152,16 @@ class Secretary:
             await self.slack.post(conv.channel, conv.thread_ts, reply)
         return reply
 
+    async def refresh_homes(self):
+        """Every member's Home tab, published again (Slack shows the last one it was given
+        until then): all of them, whether or not they opened it since the secretary
+        started, so a restart (a deploy) never leaves anyone's stale."""
+        for h in self.lab.humans.values():
+            if (h or {}).get("slack_user"):
+                await self.publish_home(h["slack_user"])
+
     async def publish_home(self, slack_user):
-        """Publish one person's Home tab (and remember them, to keep it fresh)."""
+        """Publish one person's Home tab."""
         if self.slack is None:
             return
         human_id = next((h for h, x in self.lab.humans.items()
@@ -1162,7 +1170,6 @@ class Secretary:
             return
         if self.onboardings and human_id in self.onboardings.active():
             return                      # being onboarded: nothing of the lab until it's done
-        self.home_viewers.add(slack_user)
         admin = bool((self.lab.humans[human_id] or {}).get("admin"))
         try:
             await self.slack.web.views_publish(user_id=slack_user, view=H.view(
@@ -1496,9 +1503,8 @@ async def serve(lab_path, host, port):
                 if rounds["n"] % 4 == 0:
                     await check_power()
                 rounds["n"] += 1
-                if rounds["n"] % HOME_REFRESH_ROUNDS == 0:
-                    for user in list(sec.home_viewers):
-                        await sec.publish_home(user)
+                if rounds["n"] % HOME_REFRESH_ROUNDS == 1:   # right after a start, then
+                    await sec.refresh_homes()               # every ~5 min
                 stale = CU.stale_info(latest["state"], sec_host,
                                       os.path.expanduser(SA.CLONE), catch.gave_up,
                                       catch.blocked)
