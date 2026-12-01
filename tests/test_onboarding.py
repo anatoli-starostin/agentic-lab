@@ -313,7 +313,6 @@ def test_until_it_finishes_a_newcomer_already_in_lab_yaml_gets_only_the_onboardi
     sec.slack.web.views_publish = views_publish
     sec.latest, sec.workers = {"state": {}}, None
     asyncio.run(sec.publish_home("U0DANA001"))
-    asyncio.run(sec.refresh_homes())                    # the periodic refresh skips her too
     assert [p["user_id"] for p in published if p["user_id"] == "U0DANA001"] == []
     asyncio.run(sec.on_message(Incoming("D-U0DANA001", None, "1", "U0DANA001", "dana",
                                         "show me the lab", True, True)))

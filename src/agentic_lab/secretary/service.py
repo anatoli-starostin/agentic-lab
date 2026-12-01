@@ -55,8 +55,6 @@ log = logging.getLogger("agentic_lab.secretary")
 
 INTAKE_PORT = 8771
 DASHBOARD_PORT = 8774
-HOME_REFRESH_ROUNDS = 20        # every member's Home tab republished every ~5 min (20 x 15 s)
-                                # and in the first round after a start
 
 
 class IntakeDown(RuntimeError):
@@ -1152,14 +1150,6 @@ class Secretary:
             await self.slack.post(conv.channel, conv.thread_ts, reply)
         return reply
 
-    async def refresh_homes(self):
-        """Every member's Home tab, published again (Slack shows the last one it was given
-        until then): all of them, whether or not they opened it since the secretary
-        started, so a restart (a deploy) never leaves anyone's stale."""
-        for h in self.lab.humans.values():
-            if (h or {}).get("slack_user"):
-                await self.publish_home(h["slack_user"])
-
     async def publish_home(self, slack_user):
         """Publish one person's Home tab."""
         if self.slack is None:
@@ -1522,8 +1512,6 @@ async def serve(lab_path, host, port):
                 if rounds["n"] % 4 == 0:        # power and idle stops: from the new snapshot
                     await check_power()
                 rounds["n"] += 1
-                if rounds["n"] % HOME_REFRESH_ROUNDS == 1:   # right after a start, then
-                    await sec.refresh_homes()               # every ~5 min
             except Exception:
                 log.exception("collecting the lab's state failed")
             try:

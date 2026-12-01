@@ -1,34 +1,27 @@
-"""Every member's Home tab is published again right after the secretary starts and every
-~5 min, whether or not they opened it since: a restart (a deploy) never leaves one stale."""
-import asyncio
-from pathlib import Path
-from types import SimpleNamespace
-
-from agentic_lab import registry
-from agentic_lab.secretary.service import HOME_REFRESH_ROUNDS, Secretary
-
-EXAMPLE = Path(__file__).parent.parent / "examples" / "minimal" / "lab.yaml"
+"""Slack shows a Home tab as last pushed, until the next push (when the member opens the
+tab). So its times are moments Slack renders itself ("today at 00:41", in the viewer's
+time zone), never "3 min ago", which would stay "3 min ago" for as long as it's shown."""
+from agentic_lab.secretary import home
 
 
-def test_every_member_with_slack_is_republished():
-    lab = registry.load(EXAMPLE)
-    lab.humans["bob"] = {"name": "Bob", "slack_user": "U-BOB"}
-    lab.humans["nobody"] = {"name": "No Slack"}
-    sec = Secretary.__new__(Secretary)
-    sec.lab, sec.onboardings = lab, None
-    sec.latest = {"state": {"lab": "x", "at": "2026-12-01T00:00:00+00:00", "agents": {},
-                            "accounts": {}, "approvals": {}}}
-    sec.dashboard_url = "http://x/"
-    published = []
-
-    async def views_publish(**kw):
-        published.append(kw["user_id"])
-    sec.slack = SimpleNamespace(web=SimpleNamespace(views_publish=views_publish))
-    asyncio.run(sec.refresh_homes())
-    assert sorted(published) == ["U-BOB", lab.humans["alice"]["slack_user"]]
+def test_moments_are_rendered_by_slack_with_a_utc_fallback():
+    assert home.when("2026-12-01T00:41:00+00:00") == \
+        "<!date^1796085660^{date_short_pretty} at {time}|2026-12-01 00:41 UTC>"
+    assert home.when(None) == "?"
 
 
-def test_the_first_round_after_a_start_refreshes():
-    # the collector counts rounds from 1 after its first: round 1 refreshes, then every 20
-    due = [n for n in range(1, 50) if n % HOME_REFRESH_ROUNDS == 1]
-    assert due == [1, 21, 41]
+def test_the_page_has_no_relative_times():
+    state = {"lab": "lab", "at": "2026-12-01T00:41:00+00:00", "agents": {
+        "w": {"role": "worker", "name": "w", "up": True, "queue": {},
+              "recent": [{"id": "t", "state": "done", "instruction": "x", "requester": "a",
+                          "created": "2026-12-01T00:00:00+00:00",
+                          "finished": "2026-12-01T00:30:00+00:00"}]}},
+        "accounts": {"a": {"name": "A", "agents": ["w"], "tokens_today": {}, "limits": {
+            "seven_day": {"utilization": 0.1, "status": "allowed",
+                          "observed_at": "2026-12-01T00:40:00+00:00",
+                          "resets_at": "2099-12-01T00:00:00+00:00", "from": "w"}}}},
+        "approvals": {}}
+    text = str(home.view(state, "a", "http://x/"))
+    assert " ago" not in text and "resets in" not in text
+    assert "updated <!date^" in text and "as of <!date^" in text and "resets <!date^" in text
+    assert "switch tabs" in text
