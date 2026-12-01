@@ -291,7 +291,8 @@ class Brain:
                         if isinstance(b, ToolResultBlock) and live is not None:
                             live.tool_done(ctx.conv.key, b.tool_use_id)
                         if isinstance(b, ToolResultBlock) and isinstance(b.content, str):
-                            violations[:] = (violations + sandbox_violations(b.content))[-10:]
+                            # the latest command's refusals only (see worker/runner.py)
+                            violations[:] = sandbox_violations(b.content)[-10:]
                             log("result", b.content[:1000], error=bool(b.is_error) or None)
                 elif isinstance(msg, RateLimitEvent) and self.usage:
                     self.usage.rate_limit(msg.rate_limit_info)

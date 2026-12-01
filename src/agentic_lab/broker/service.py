@@ -60,7 +60,13 @@ def _env_file(text):
 
 async def serve(lab_path, host, port):
     lab = load_lab(lab_path)
-    broker = Broker(os.path.expanduser(STATE), humans_from_lab(lab), lab.agents)
+    def reachable(agent):
+        if agent not in lab.agents:
+            return ()
+        net = (lab.agent_settings(agent).get("sandbox") or {}).get("network") or {}
+        return net.get("allowedDomains") or ()
+    broker = Broker(os.path.expanduser(STATE), humans_from_lab(lab), lab.agents,
+                    reachable=reachable)
     tokens = tokens_from(lab, _read_secret(f"{CONFIG}/agent-tokens.yaml")
                          or _read_secret(f"{CONFIG}/worker-tokens.yaml"))
     slack_env = _env_file(_read_secret(f"{CONFIG}/slack.env"))
