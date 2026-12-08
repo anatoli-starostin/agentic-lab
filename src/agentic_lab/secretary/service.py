@@ -1666,7 +1666,8 @@ async def serve(lab_path, host, port):
     sec.events = events
     sec.on_power_on = on_power_on
     sec.manager_tokens = managers           # telling a manager its member's machine is ready
-    sec.booting = lambda h: bool(booting.get(h)) and not booting[h].done()
+    # being caught up: on_boot still going, or its deploy not yet seen through (#134)
+    sec.booting = lambda h: CU.updating(catch, h, booting.get(h))
     sec.on_pool_change = push_pool
     slack_env = _env_file(_read_secret(f"{CONFIG}/slack.env"))
     if slack_env.get("SLACK_BOT_TOKEN") and slack_env.get("SLACK_APP_TOKEN"):
