@@ -9,8 +9,11 @@ announcements channel. Secrets, readable by this service only:
     ~/.config/agentic-lab/broker.yaml         {url, token} (read-only overview)
     ~/.config/agentic-lab/slack.env           its Slack app (optional)
     ~/.config/agentic-lab/claude-oauth-token  the seat token, for its chat agent
+    ~/.config/agentic-lab/manager-api.yaml    {manager: token}: managers asking for their
+                                              members (api.py, port 8775)
 """
 import asyncio
+import contextlib
 import json
 import re
 import logging
@@ -1223,6 +1226,14 @@ async def _activity(lab, manager, token):
     return act
 
 
+class _Quiet(uvicorn.Server):
+    """A second server in the process (the managers' API): the web UI's server handles the
+    signals, this one stops when told (`should_exit`)."""
+
+    def capture_signals(self):
+        return contextlib.nullcontext()
+
+
 async def serve(lab_path, host, port):
     lab = load_lab(lab_path)
     mon = yaml.safe_load(_read_secret(f"{CONFIG}/monitor.yaml") or "") or {}
@@ -1636,8 +1647,18 @@ async def serve(lab_path, host, port):
              asyncio.create_task(apply_watch())]
     GH.env_for(lab, sec_id, root=GH.SERVICE_ROOT)   # its GitHub identity's git setup, if any
     tasks += GH.start(lab, sec_id, stop, root=GH.SERVICE_ROOT)  # an App: keep its token fresh
+    api_tokens = yaml.safe_load(_read_secret(f"{CONFIG}/manager-api.yaml") or "") or {}
+    api_server = None
+    if api_tokens:      # managers asking for their members (api.py, #132)
+        from . import api as API
+        api_server = _Quiet(uvicorn.Config(API.app(sec, api_tokens), host=host,
+                                           port=API.API_PORT, log_level="warning"))
+        tasks.append(asyncio.create_task(api_server.serve()))
+        log.info("secretary: managers' API on http://%s:%d/", host, API.API_PORT)
     await server.serve()
     stop.set()
+    if api_server is not None:
+        api_server.should_exit = True
     if sec.slack is not None:
         await sec.slack.stop()
     for t in tasks:

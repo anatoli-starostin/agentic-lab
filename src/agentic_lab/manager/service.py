@@ -8,6 +8,8 @@ agent):
     ~/.config/agentic-lab/broker.yaml          {url, token} for approvals
     ~/.config/agentic-lab/claude-oauth-token   the seat token
     ~/.config/agentic-lab/monitor-token        the secretary's token for /v1/status
+    ~/.config/agentic-lab/secretary.yaml       {url, token}: asking the secretary for the
+                                               member (power on, shared VMs; #132)
 """
 import asyncio
 import datetime as dt
@@ -33,7 +35,7 @@ from .brain import TURN_BUDGET_S, Brain, guest_notice
 from .followup import finished_prompt, follow
 from .memory import Memory
 from .state import Conversation, ManagerState
-from .tools import BrokerClient
+from .tools import BrokerClient, SecretaryClient
 from .workers import CHECK_CONNECT_S, WorkerError, Workers
 
 CONFIG = "~/.config/agentic-lab"
@@ -90,6 +92,7 @@ class Manager:
         self._told_busy = set()         # conversations told "still working" this busy spell
         self.started_at, self.last_turn_at = _now(), None
         self.pool = {}
+        self.secretary = None     # asking the secretary for the member (#132)
 
     def activity(self):
         """What the secretary judges this manager's idleness by (#70): when it started, its
@@ -138,7 +141,7 @@ class Manager:
                 "usable": r.get("member") == mine,
                 "note": ("the VM is this member's now: tasks go here" if r.get("member") == mine
                          else "taken by another member" if r.get("member")
-                         else "free: the member asks the secretary for a shared VM first")}
+                         else "free: shared_vms claim gets it for the member")}
             return d
 
         async def one(w):
@@ -150,8 +153,8 @@ class Manager:
                 if e.no_answer:
                     return shared(w, {"worker": w, "up": False,
                                       "error": f"no answer within {CHECK_CONNECT_S} s: its "
-                                               "machine is most likely stopped (ask the "
-                                               "secretary to power it on)"})
+                                               "machine is most likely stopped (power "
+                                               "starts it, if the member wants)"})
                 return shared(w, {"worker": w, "up": False, "error": str(e)})
         return list(await asyncio.gather(*(one(w) for w in self.workers.known())))
 
@@ -165,8 +168,8 @@ class Manager:
             return ("The secretary hasn't said yet where the shared VMs stand (it does every "
                     "minute): ask it.")
         return (PL.describe(p["rows"], member) + f"\n(as of {p.get('at')}, from the "
-                "secretary. To get one, or give one back, the member asks the secretary: "
-                "\"I need a shared VM\".)")
+                "secretary. To get one, or give one back: shared_vms claim / release, "
+                "when the member asks.)")
 
     def _ctx(self, conv, requester, private):
         owner = self.lab.agents[self.agent_id].get("human")
@@ -175,6 +178,7 @@ class Manager:
                                memory=self.memory, workdir=self.workdir, slack=self.slack,
                                describe_workers=self.describe_workers, lab=self.lab,
                                shared_vms=self.shared_vms,
+                               secretary=getattr(self, "secretary", None),
                                guest=self.is_guest(requester),
                                owner_name=(self.lab.humans.get(owner) or {}).get("name") or owner,
                                guest_name=(self.lab.humans.get(requester) or {}).get("name")
@@ -325,6 +329,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
     members = {(h or {}).get("slack_user"): hid for hid, h in lab.humans.items()
                if (h or {}).get("slack_user")}
     mgr = Manager(lab, agent_id, None, brain, workers, broker, state, memory, workdir)
+    mgr.secretary = SecretaryClient.from_config(_read_secret(f"{CONFIG}/secretary.yaml"))
     slack = SlackIO(slack_env["SLACK_BOT_TOKEN"], slack_env["SLACK_APP_TOKEN"], members,
                     mgr.may_use, mgr.on_message, os.path.join(workdir, "inbox"),
                     engaged=state.engaged)
@@ -429,6 +434,7 @@ async def ask(lab_path, agent_id, human, text, wait_s=900):
                   turn_budget_s=60 * a.get("turn_budget_min", TURN_BUDGET_S // 60))
     io = ConsoleIO()
     mgr = Manager(lab, agent_id, io, brain, workers, broker, state, memory, workdir)
+    mgr.secretary = SecretaryClient.from_config(_read_secret(f"{CONFIG}/secretary.yaml"))
     ok, why = mgr.may_use(human)
     if not ok:
         raise SystemExit(why)

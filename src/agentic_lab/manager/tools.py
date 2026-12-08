@@ -18,7 +18,7 @@ from .workers import WorkerError
 TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_result",
               "cancel_task", "pending_approvals", "add_approval_note", "post_file",
               "post_worker_file", "send_file_to_worker",
-              "read_channel", "shared_vms")
+              "read_channel", "shared_vms", "power")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
 log = logging.getLogger("agentic_lab.manager")
@@ -59,12 +59,63 @@ class BrokerClient:
         return await self._req("POST", f"/v1/requests/{rid}/context", json={"text": text})
 
 
+class SecretaryClient:
+    """Asking the secretary for the member this conversation is with (secretary/api.py):
+    power their machines on or off, claim or give back shared VMs. The secretary decides what the
+    member may do, as if they had asked it in Slack."""
+
+    TIMEOUT_S = 300         # a power-on waits for the cloud (about 35 s a VM, #134)
+
+    def __init__(self, url, token):
+        self.url = url.rstrip("/")
+        self.headers = {"Authorization": f"Bearer {token}"}
+
+    @classmethod
+    def from_config(cls, text):
+        import yaml
+        cfg = yaml.safe_load(text or "") or {}
+        return cls(cfg["url"], cfg["token"]) if cfg.get("url") and cfg.get("token") else None
+
+    async def _post(self, path, body):
+        try:
+            async with httpx2.AsyncClient(headers=self.headers, timeout=self.TIMEOUT_S) as c:
+                r = await c.post(f"{self.url}{path}", json=body)
+        except httpx2.HTTPError as e:
+            raise WorkerError(f"couldn't reach the secretary ({e.__class__.__name__}): "
+                              "the member can ask it in Slack") from None
+        try:
+            d = r.json()
+        except ValueError:
+            d = {}
+        if r.status_code >= 400:
+            raise WorkerError(f"secretary: {d.get('error') or r.status_code}")
+        return d.get("text", "")
+
+    async def power(self, member, action, host=None, worker=None):
+        return await self._post("/v1/power", {"member": member, "action": action,
+                                              "host": host, "worker": worker})
+
+    async def shared_vms(self, member, action, count=None, pool=None, host=None):
+        return await self._post("/v1/shared_vms", {"member": member, "action": action,
+                                                   "count": count, "pool": pool, "host": host})
+
+
 def _text(s):
     return {"content": [{"type": "text", "text": s}]}
 
 
 def _err(e):
     return {"content": [{"type": "text", "text": f"error: {e}"}], "is_error": True}
+
+
+def _secretary_refused(ctx):
+    """Why this conversation can't ask the secretary for the member (None if it can)."""
+    if getattr(ctx, "guest", False):
+        return "a guest's conversation: they ask the secretary themselves"
+    if getattr(ctx, "secretary", None) is None:
+        return ("this manager has no way to ask the secretary yet (lab apply gives it one): "
+                "the member asks it in Slack")
+    return None
 
 
 def _pending_visible(ctx, r):
@@ -123,10 +174,50 @@ def build(ctx):
         return _text(str(await ctx.describe_workers()))
 
     @tool("shared_vms", "The lab's shared VMs (machines taken in turns, one member at a "
-          "time): which are free, whose the others are, and which worker of the member's is "
-          "on each. Only the secretary gives them out: the member asks it.", {})
+          "time). action `status` (default): which are free, whose the others are, and which "
+          "worker of the member's is on each. `claim` (`count`, `pool`): the secretary gives "
+          "the member that many free ones and powers them on. `release` (`host`, or all of "
+          "theirs): gives them back (stops them). For the member you're talking with, and only "
+          "when they ask.",
+          {"type": "object", "properties": {
+              "action": {"type": "string", "enum": ["status", "claim", "release"]},
+              "count": {"type": "integer"}, "pool": {"type": "string"},
+              "host": {"type": "string"}}})
     async def shared_vms(args):
-        return _text(ctx.shared_vms(ctx.requester))
+        action = args.get("action") or "status"
+        if action == "status":
+            return _text(ctx.shared_vms(ctx.requester))
+        refused = _secretary_refused(ctx)
+        if refused:
+            return _err(refused)
+        try:
+            return _text(await ctx.secretary.shared_vms(
+                ctx.requester, action, count=args.get("count"), pool=args.get("pool"),
+                host=args.get("host")))
+        except WorkerError as e:
+            return _err(e)
+
+    @tool("power", "Ask the secretary to power one of the member's own machines on or off "
+          "(name the worker or its host). action `on` (default): it stops by itself once "
+          "idle. `off`: refused while it's busy, saying with what; `force_off` stops it "
+          "anyway, losing that: only after the member has confirmed it. Only for the member "
+          "you're talking with, when they ask for it or for the work they asked for. Shared "
+          "VMs: shared_vms claim gets one; off (or shared_vms release) gives it back.",
+          {"type": "object", "properties": {
+              "action": {"type": "string", "enum": ["on", "off", "force_off"]},
+              "worker": {"type": "string"}, "host": {"type": "string"}}})
+    async def power(args):
+        refused = _secretary_refused(ctx)
+        if refused:
+            return _err(refused)
+        if not (args.get("worker") or args.get("host")):
+            return _err("name the worker (or its host)")
+        try:
+            return _text(await ctx.secretary.power(
+                ctx.requester, args.get("action") or "on", host=args.get("host"),
+                worker=args.get("worker")))
+        except WorkerError as e:
+            return _err(e)
 
     @tool("submit_task", "Give a worker a task. Runs first come, first served. The task is "
           "for the member you're talking with. Returns the task id.",
@@ -321,4 +412,4 @@ def build(ctx):
     return create_sdk_mcp_server("lab", tools=[
         list_workers, submit_task, my_tasks, task_status, task_result, cancel_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
-        send_file_to_worker, read_channel, shared_vms])
+        send_file_to_worker, read_channel, shared_vms, power])

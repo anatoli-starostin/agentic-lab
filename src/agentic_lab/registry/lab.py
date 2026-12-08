@@ -547,7 +547,8 @@ def check(lab: Lab, today: dt.date | None = None):
                      if (x or {}).get("role") == "secretary"), None)
     for h in lab.hosts:
         if h == sec_host:           # the secretary host's own services
-            for p, what in ((8771, "the intake"), (8772, "the broker"), (8774, "the web UI")):
+            for p, what in ((8771, "the intake"), (8772, "the broker"), (8774, "the web UI"),
+                             (8775, "the managers' API")):
                 ports[(h, p)] = what
     for aid, a in lab.agents.items():
         if (a or {}).get("role") not in ("worker", "manager"):
