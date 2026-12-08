@@ -332,8 +332,12 @@ async def serve(lab_path, agent_id, host=None, port=None):
         return lab.agent_settings(agent_id, extra_grants=grants,
                                   now=dt.datetime.now(dt.timezone.utc))
 
+    from .. import models as MD
+    # lab.yaml's model, or the one the secretary chose for it (#135): read at each turn
+    choice = MD.Choice(os.path.join(state_root, "model.json"), default=a.get("model"),
+                       allowed=MD.allowed(lab))
     brain = Brain(lab.display_name(agent_id), lab.name, workdir, settings_for,
-                  approver=approver, model=a.get("model"), env=env, usage=usage, events=events,
+                  approver=approver, model=choice, env=env, usage=usage, events=events,
                   prompt_extra=lambda: (GH.instructions(lab, agent_id)
                                         + AN.instructions(lab, member_keys)),
                   turn_budget_s=60 * a.get("turn_budget_min", TURN_BUDGET_S // 60),
@@ -369,7 +373,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
             status_app(_read_secret(f"{CONFIG}/monitor-token"), usage, events,
                        check=(lambda: probe_now(usage, seat)) if seat else None,
                        github=lambda: GH.problems(lab, agent_id), activity=mgr.activity,
-                       now=mgr.now, pool=mgr.pool, ready=mgr.machine_ready),
+                       now=mgr.now, pool=mgr.pool, ready=mgr.machine_ready, model=choice),
             host=host, port=port, log_level="warning"))
         status_server.install_signal_handlers = lambda: None   # this process handles signals
         asyncio.create_task(status_server.serve())
@@ -439,8 +443,11 @@ async def ask(lab_path, agent_id, human, text, wait_s=900):
         return lab.agent_settings(agent_id, extra_grants=grants,
                                   now=dt.datetime.now(dt.timezone.utc))
 
+    from .. import models as MD
     brain = Brain(lab.display_name(agent_id), lab.name, workdir, settings_for,
-                  approver=approver or NoChannelApprover(), model=a.get("model"), env=env,
+                  approver=approver or NoChannelApprover(),
+                  model=MD.Choice(os.path.join(state_root, "model.json"),
+                                  default=a.get("model"), allowed=MD.allowed(lab)), env=env,
                   prompt_extra=lambda: (GH.instructions(lab, agent_id)
                                         + AN.instructions(lab, member_keys)),
                   turn_budget_s=60 * a.get("turn_budget_min", TURN_BUDGET_S // 60))

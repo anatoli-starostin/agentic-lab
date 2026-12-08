@@ -9,6 +9,9 @@
     POST /v1/ready             {"conv", "member", "text", "ok"}: a machine this manager had
                                powered on for its member is ready (or failed, #134): a turn
                                in that conversation (Manager.machine_ready)
+    POST /v1/model             {"model"}: the Claude model it runs from its next turn on
+                               (an allowed id; null or "": back to lab.yaml's, #135); the
+                               status says which it runs ("model": models.Choice.report)
 
 Workers answer the same over MCP; a manager has no MCP server, so it serves this instead.
 """
@@ -29,7 +32,7 @@ log = logging.getLogger("agentic_lab.manager")
 
 
 def app(token, usage, events, check=None, github=None, activity=None, now=None, pool=None,
-        ready=None):
+        ready=None, model=None):
     def authorized(request):
         scheme, _, given = request.headers.get("authorization", "").partition(" ")
         return scheme.lower() == "bearer" and token and hmac.compare_digest(
@@ -47,6 +50,7 @@ def app(token, usage, events, check=None, github=None, activity=None, now=None, 
                              "github": github() if github is not None else {},
                              "applied": applied_versions(),       # missed deploys (#61)
                              "activity": activity() if activity is not None else None,
+                             **({"model": model.report()} if model is not None else {}),
                              # only when asked (the live view): processes cost a `ps`
                              **({"now": now()} if now is not None
                                 and request.query_params.get("now") else {})})
@@ -103,7 +107,23 @@ def app(token, usage, events, check=None, github=None, activity=None, now=None, 
         t.add_done_callback(pending.discard)
         return JSONResponse({"ok": True}, status_code=202)
 
+    async def put_model(request: Request):
+        if not authorized(request):
+            return JSONResponse({"error": "unknown token"}, status_code=401)
+        if model is None:
+            return JSONResponse({"error": "not kept here"}, status_code=404)
+        try:
+            m = (await request.json()).get("model")
+            if m is not None and not isinstance(m, str):
+                raise ValueError
+            model.set(m or None)
+        except (ValueError, AttributeError, TypeError) as e:
+            return JSONResponse({"error": str(e) or "expected {model}"}, status_code=400)
+        log.info("model from the next turn on: %s", model() or "Claude Code's default")
+        return JSONResponse(model.report())
+
     return Starlette(routes=[Route("/v1/status", status, methods=["GET"]),
                              Route("/v1/usage/check", check_usage, methods=["POST"]),
                              Route("/v1/pool", put_pool, methods=["POST"]),
-                             Route("/v1/ready", put_ready, methods=["POST"])])
+                             Route("/v1/ready", put_ready, methods=["POST"]),
+                             Route("/v1/model", put_model, methods=["POST"])])

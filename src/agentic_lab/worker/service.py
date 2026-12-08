@@ -117,8 +117,12 @@ async def serve(lab_path, agent_id, host, port, model=None, names=()):
                                   now=dt.datetime.now(dt.timezone.utc))
 
     runs = RunStore(os.path.expanduser(f"{STATE}/runs"), workdir, agent_id)
+    from .. import models as MD
+    # lab.yaml's model, or the one the secretary chose for it (#135): read at each task start
+    choice = MD.Choice(os.path.expanduser(f"{STATE}/model.json"),
+                       default=model or a.get("model"), allowed=MD.allowed(lab))
     runner = SdkRunner(agent_id, workdir, settings_for, approver=approver,
-                       model=model or a.get("model"), env=env, usage=usage, events=events,
+                       model=choice, env=env, usage=usage, events=events,
                        prompt_extra=lambda: (GH.instructions(lab, agent_id)
                                              + AN.instructions(lab, member_keys)), runs=runs,
                        keep_free_gb=a.get("keep_free_gb", KEEP_FREE_GB), live=Live())
@@ -133,7 +137,7 @@ async def serve(lab_path, agent_id, host, port, model=None, names=()):
         from .server import Lease
         lease = Lease(os.path.expanduser(f"{STATE}/pool-lease.json"), host=a.get("host"))
     mcp = build_mcp(agent_id, store, access, guardrails=guardrails, usage=usage, lease=lease,
-                    workdir=workdir, events=events, runs=runs, live=runner.live,
+                    workdir=workdir, events=events, runs=runs, live=runner.live, model=choice,
                     github=lambda: GH.problems(lab, agent_id),
                     check=(lambda: probe_now(usage, seat_token)) if seat_token else None)
     # the names managers may use to reach us: the bind address, and e.g. the tailnet name

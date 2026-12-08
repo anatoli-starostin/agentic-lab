@@ -6,6 +6,9 @@ things the member could ask the secretary in Slack, without switching to it.
                            "conv"?}
     POST /v1/shared_vms   {"member", "action": "claim" | "release" | "status",
                            "count"?, "pool"?, "host"?, "conv"?}
+    POST /v1/model        {"member", "action": "status" | "set" | "reset", "agent"?,
+                           "which"?, "model"?, "hours"?, "until"?}: the Claude model of the
+                           member's agents (#135), as if they had asked in Slack
 
 `conv`: the manager's conversation asking. A power-on answers at once with an ETA, and the
 secretary tells the manager (its /v1/ready) when each machine is ready or failed, for that
@@ -127,5 +130,22 @@ def app(sec, tokens):
                                     asked_by=body["member"], notify=notify(m, body))
         return JSONResponse({"text": text})
 
+    async def model(request):
+        m, body, bad = await checked(request)
+        if bad:
+            return bad
+        action = body.get("action", "status")
+        if action not in ("status", "set", "reset"):
+            return JSONResponse({"error": "action must be status, set or reset"},
+                                status_code=400)
+        args = {k: body.get(k) for k in ("agent", "which", "model", "hours", "until")}
+        if any(v is not None and not isinstance(v, (str, int, float)) for v in args.values()):
+            return JSONResponse({"error": "agent, which, model, until: text; hours: a number"},
+                                status_code=400)
+        log.info("%s asks model %s for %s", m, action, body["member"])
+        text = await sec.model(action, body["member"], asked_by=body["member"], **args)
+        return JSONResponse({"text": text})
+
     return Starlette(routes=[Route("/v1/power", power, methods=["POST"]),
-                             Route("/v1/shared_vms", shared_vms, methods=["POST"])])
+                             Route("/v1/shared_vms", shared_vms, methods=["POST"]),
+                             Route("/v1/model", model, methods=["POST"])])

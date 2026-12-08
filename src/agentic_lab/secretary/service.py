@@ -42,6 +42,7 @@ from . import catchup as CU
 from . import overview as OV
 from . import pool as PL
 from . import starts as ST
+from .. import models as MD
 from . import power as P
 from . import visibility as V
 from .status import check_seat, collect, keep_readings, manager_status
@@ -110,6 +111,7 @@ class Secretary:
         self.onboardings = O.Onboardings(f"{STATE}/onboarding.json")
         self.pool = PL.Assignments(os.path.expanduser(f"{STATE}/pool.json"))
         self.starts = ST.Starts(os.path.expanduser(f"{STATE}/starts.json"))
+        self.models = MD.Overrides(os.path.expanduser(f"{STATE}/models.json"))   # #135
 
     def ctx(self, human=None, conv=None):
         """The tools' view of the lab, for one turn on behalf of `human` (a lab member), in
@@ -134,6 +136,10 @@ class Secretary:
             power_history=lambda host=None, hours=48: self.power_history(host, hours),
             approval_timeout=lambda member=None, minutes=None, until=None:
                 self.approval_timeout(member or human, minutes, until, asked_by=human),
+            model=lambda action="status", member=None, agent=None, which=None, model=None,
+            until=None, hours=None: self.model(action, member or human, agent=agent,
+                                               which=which, model=model, until=until,
+                                               hours=hours, asked_by=human, conv=conv),
             read_config=lambda: self.read_config(asked_by=human),
             propose_change=lambda summary, lab_yaml, framework_commit=None:
                 self.propose_change(summary, lab_yaml, framework_commit, asked_by=human),
@@ -1001,6 +1007,182 @@ class Secretary:
         return (f"{member}'s approval timeout: {timeout_text(t, tz)}. It applies to new "
                 "requests; pending ones keep theirs.")
 
+    # ── agents' models (#135, models.py) ─────────────────────────────────────
+
+    def _model_targets(self, member, agent=None, which=None):
+        """The agents a model request is about: `agent` (an id or name), else the member's
+        workers ("workers"), managers ("manager") or both (default). Raises ValueError."""
+        lab = self.lab
+        if agent:
+            want = agent.strip().lower()
+            hit = [a for a in lab.agents if want in (a.lower(), lab.display_name(a).lower())]
+            if not hit:
+                raise ValueError(f"no agent {agent!r} in lab.yaml")
+            if lab.agents[hit[0]].get("role") not in ("worker", "manager"):
+                raise ValueError(f"{lab.display_name(hit[0])} is the "
+                                 f"{lab.agents[hit[0]].get('role')}: only workers' and "
+                                 "managers' models change here")
+            return hit[:1]
+        roles = {"workers": ("worker",), "worker": ("worker",), "manager": ("manager",),
+                 "managers": ("manager",)}.get((which or "all").lower(), ("worker", "manager"))
+        out = [a for a, x in lab.agents.items()
+               if x.get("human") == member and x.get("role") in roles]
+        if not out:
+            raise ValueError(f"{self._name(member)} has no {' or '.join(roles)} in lab.yaml")
+        return out
+
+    def _model_refused(self, asked_by, agents):
+        """Why `asked_by` may not change these agents' model (None if they may): their own
+        agents only (a manager shared by the lab: admins only), an admin any."""
+        if asked_by is None or self.is_admin(asked_by):
+            return None
+        for a in agents:
+            x = self.lab.agents[a]
+            if x.get("human") != asked_by or x.get("access") == "shared":
+                return (f"refused: {self.lab.display_name(a)} isn't yours to change; only "
+                        f"its member or an admin ({self.admins()}) may.")
+        return None
+
+    async def _push_model(self, aid, model):
+        """Tell the agent its override now (None: back to lab.yaml's). Returns its report."""
+        if self.lab.agents[aid].get("role") == "worker":
+            h = await self.workers.call(aid, "set_model", {"model": model or ""}, retries=0,
+                                        connect_timeout=5)
+            return (h or {}).get("model")
+        token = self.manager_tokens.get(aid)
+        if not token:
+            raise RuntimeError("no token to reach it")
+        name, port = self.lab.address(aid)
+        async with httpx2.AsyncClient(timeout=httpx2.Timeout(15, connect=5)) as c:
+            r = await c.post(f"http://{name}:{port}/v1/model", json={"model": model},
+                             headers={"Authorization": f"Bearer {token}"})
+            r.raise_for_status()
+            return r.json()
+
+    def _model_line(self, aid, overrides, agents):
+        lab = self.lab
+        x, seen = lab.agents[aid], agents.get(aid) or {}
+        o, d = overrides.get(aid), MD.default(lab, aid)
+        line = f"- {lab.display_name(aid)} ({x.get('role')} on {x.get('host')}): "
+        if o:
+            line += (f"{MD.short(o['model'])}, chosen by {o.get('by')} at {o.get('since')}"
+                     + (f" until {o['until']}" if o.get("until") else "")
+                     + f" (lab.yaml: {MD.short(d)})")
+            if not seen.get("up"):
+                line += "; it's off: it gets it when it starts"
+            elif (seen.get("model") or {}).get("override") != o["model"]:
+                line += "; not applied yet (next round)"
+        else:
+            line += f"{MD.short(d)} (lab.yaml)"
+        return line
+
+    async def model(self, action, member, agent=None, which=None, model=None, until=None,
+                    hours=None, asked_by=None, conv=None, tz_of=None):
+        """The Claude model of a member's agents (#135): `status`, `set` (`model`, optional
+        `until` in the member's own time or `hours`), `reset` (back to lab.yaml's)."""
+        if member not in self.lab.humans:
+            return f"no member {member!r} in lab.yaml"
+        if action not in ("status", "set", "reset"):
+            return "action must be status, set or reset"
+        try:
+            targets = self._model_targets(member, agent, which)
+        except ValueError as e:
+            return str(e)
+        agents = ((self.latest or {}).get("state") or {}).get("agents") or {}
+        if action == "status":
+            o = self.models.read()
+            return ("Models (they apply from each agent's next task or turn):\n"
+                    + "\n".join(self._model_line(a, o, agents) for a in targets)
+                    + f"\nAllowed: {', '.join(MD.allowed(self.lab))}.")
+        refused = self._model_refused(asked_by, targets)
+        if refused:
+            return refused
+        by = asked_by or "the secretary"
+        if action == "set":
+            try:
+                model = MD.resolve(self.lab, model)
+            except ValueError as e:
+                return str(e)
+            end = None
+            if hours is not None:
+                try:
+                    h = float(hours)
+                    assert 0 < h <= 24 * 90
+                except (TypeError, ValueError, AssertionError):
+                    return "`hours` must be a number of hours (up to 90 days)"
+                end = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=h)
+            elif until:
+                try:
+                    u = dt.datetime.fromisoformat(until)
+                except ValueError:
+                    return "`until` must be a time like 2026-10-23T18:00"
+                tz = await (tz_of or self.member_tz)(member)
+                end = (u if u.tzinfo else u.replace(tzinfo=tz or dt.timezone.utc))
+            if end is not None:
+                end = end.astimezone(dt.timezone.utc)
+                if end <= dt.datetime.now(dt.timezone.utc):
+                    return "that time has passed already"
+                end = end.isoformat(timespec="seconds")
+            self.models.set(targets, model, by, until=end)
+            what = f"{MD.short(model)}" + (f" until {end}" if end else "")
+        else:
+            self.models.reset(targets)
+            model, what = None, "lab.yaml's model"
+        done, later = [], []
+        for a in targets:
+            try:
+                await self._push_model(a, model)
+                done.append(self.lab.display_name(a))
+            except Exception as e:
+                log.info("model of %s: not now (%s)", a, e)
+                later.append(self.lab.display_name(a))
+        names = ", ".join(self.lab.display_name(a) for a in targets)
+        if self.events is not None:
+            self.events.add("model", f"{names}: {what} (by {by})", member=member, by=by)
+        out = (f"{names}: {what}. It applies from each one's next task or conversation turn; "
+               "a running one keeps its model.")
+        if later:
+            out += f" Not reachable now ({', '.join(later)}): they get it when they're up."
+        if model and "opus" in model:
+            out += (" Opus uses the seat's limits faster than Sonnet: the usage meters "
+                    "(dashboard, Home tab) show it.")
+        if asked_by and asked_by != member:         # an admin changed someone else's
+            await self._tell_member(member, f"{self._name(asked_by)} changed the model of "
+                                            f"your {names}: {what}.")
+        return out
+
+    async def _tell_member(self, member, text):
+        try:
+            where = await self._dm(member, None)
+            if where is not None:
+                await self.slack.post(where[0].channel, None, text)
+        except Exception as e:
+            log.warning("couldn't tell %s: %s", member, e)
+
+    async def models_round(self, state):
+        """Each collector round: overrides whose time is up end (the member is told), and
+        every reachable agent holds what it should (a stopped one, once it's back)."""
+        for aid, v in self.models.expire().items():
+            x = self.lab.agents.get(aid) or {}
+            if self.events is not None:
+                self.events.add("model", f"{self.lab.display_name(aid)}: back to lab.yaml's "
+                                f"model ({v.get('model')} ended at {v.get('until')})",
+                                member=x.get("human"))
+            if x.get("human") in self.lab.humans:
+                await self._tell_member(x["human"], (
+                    f"{self.lab.display_name(aid)} is back on "
+                    f"{MD.short(MD.default(self.lab, aid))} (lab.yaml's): your "
+                    f"{MD.short(v.get('model'))} ended at {v.get('until')}."))
+        overrides = self.models.read()
+        for aid, want in MD.mismatches(self.lab, overrides, state):
+            try:
+                rep = await self._push_model(aid, want)
+                state["agents"][aid]["model"] = rep
+                log.info("model of %s: %s", aid, want or "lab.yaml's")
+            except Exception as e:
+                log.warning("model of %s (%s): %s", aid, want, e)
+        state["models"] = overrides
+
     async def timeout_zones(self, state):
         """The members' Slack time zones beside their approval timeouts that end at a set
         time, for the web page (each looked up once)."""
@@ -1620,6 +1802,7 @@ async def serve(lab_path, host, port):
                 await sec.timeout_zones(new)
                 P.note_gpu(new)                 # a GPU is idle only after several 0% readings
                 await pool_reconcile(new)       # shared VMs: leases follow the assignments
+                await sec.models_round(new)     # agents' models follow the overrides (#135)
                 stale = CU.stale_info(new, sec_host, os.path.expanduser(SA.CLONE),
                                       catch.gave_up, catch.blocked)
                 new["hosts"] = {
@@ -1711,7 +1894,7 @@ async def serve(lab_path, host, port):
             prev = latest["state"]
             new = keep_readings(await collect(
                 lab, workers, broker, units, managers, own=(sec_id, usage)), prev)
-            for key in ("hosts", "pools"):      # this round's: kept as they were
+            for key in ("hosts", "pools", "models"):    # this round's: kept as they were
                 if (prev or {}).get(key) is not None:
                     new[key] = prev[key]
             OV.annotate(new, lab, sec_host, prev)

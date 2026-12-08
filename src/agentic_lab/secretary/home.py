@@ -6,6 +6,7 @@ account's usage and their tasks first), with a button to the full dashboard.
 """
 import datetime as dt
 
+from ..models import label
 from .web import LIMIT_NAMES, STATUS, WINDOWS, human, resets_in
 
 
@@ -100,6 +101,8 @@ def _workers(state, human_id):
             head += f"  ·  {q['queued']} queued"
         if a.get("runs"):
             head += f"  ·  {len(a['runs'])} long run(s)"
+        if label(a.get("model")):
+            head += f"  ·  {label(a['model'])}"
         recent = sorted(a.get("recent") or [], key=lambda t: t.get("requester") != human_id)
         rows = [f"`{t['state']}`  {(t.get('instruction') or '')[:70]}"
                 f"  _({t.get('requester')}, {when(t.get('finished') or t.get('created'))})_"
@@ -133,7 +136,9 @@ def _managers(state, human_id):
                  if a.get("role") == "manager"),
                 key=lambda x: (x[1].get("human") != human_id, x[1].get("name") or x[0]))
     return [_section(_status_line(a.get("name") or aid, a.get("status"))
-                     + (f"  ·  on {a['host']}" if a.get("host") else "")) for aid, a in ms]
+                     + (f"  ·  on {a['host']}" if a.get("host") else "")
+                     + (f"  ·  {label(a.get('model'))}" if label(a.get("model")) else ""))
+            for aid, a in ms]
 
 
 def _machines(state):

@@ -18,7 +18,7 @@ from .workers import WorkerError
 TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_result",
               "cancel_task", "pending_approvals", "add_approval_note", "post_file",
               "post_worker_file", "send_file_to_worker",
-              "read_channel", "shared_vms", "power")
+              "read_channel", "shared_vms", "power", "model")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
 log = logging.getLogger("agentic_lab.manager")
@@ -99,6 +99,11 @@ class SecretaryClient:
         return await self._post("/v1/shared_vms", {"member": member, "action": action,
                                                    "count": count, "pool": pool, "host": host,
                                                    "conv": conv})
+
+
+    async def model(self, member, action, **kw):
+        return await self._post("/v1/model", {"member": member, "action": action,
+                                              **{k: v for k, v in kw.items() if v is not None}})
 
 
 def _text(s):
@@ -225,6 +230,29 @@ def build(ctx):
             return _text(await ctx.secretary.power(
                 ctx.requester, args.get("action") or "on", host=args.get("host"),
                 worker=args.get("worker"), conv=_conv_key(ctx)))
+        except WorkerError as e:
+            return _err(e)
+
+    @tool("model", "Ask the secretary which Claude model the member's agents run, or change "
+          "it: action `status` (default), `set` (`model`: an allowed id or opus / sonnet / "
+          "haiku; optional `hours`, e.g. 10, or `until`, the member's own time), `reset` (back "
+          "to lab.yaml's). Which: `agent` (a worker's or manager's id or name, you included), "
+          "else `which`: workers, manager or all (default). It applies from each agent's next "
+          "task or turn, not to a running one. Only for the member you're talking with, when "
+          "they ask.",
+          {"type": "object", "properties": {
+              "action": {"type": "string", "enum": ["status", "set", "reset"]},
+              "agent": {"type": "string"}, "which": {"type": "string"},
+              "model": {"type": "string"}, "hours": {"type": "number"},
+              "until": {"type": "string"}}})
+    async def model(args):
+        refused = _secretary_refused(ctx)
+        if refused:
+            return _err(refused)
+        try:
+            return _text(await ctx.secretary.model(
+                ctx.requester, args.get("action") or "status",
+                **{k: args.get(k) for k in ("agent", "which", "model", "hours", "until")}))
         except WorkerError as e:
             return _err(e)
 
@@ -421,4 +449,4 @@ def build(ctx):
     return create_sdk_mcp_server("lab", tools=[
         list_workers, submit_task, my_tasks, task_status, task_result, cancel_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
-        send_file_to_worker, read_channel, shared_vms, power])
+        send_file_to_worker, read_channel, shared_vms, power, model])
