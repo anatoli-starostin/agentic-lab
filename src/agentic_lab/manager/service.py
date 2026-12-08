@@ -32,7 +32,7 @@ from ..worker.runner import NoChannelApprover
 from ..worker.service import _read_secret
 from ..worker.usage import UsageLog, probe_loop, probe_now
 from .brain import TURN_BUDGET_S, Brain, guest_notice
-from .followup import finished_prompt, follow
+from .followup import finished_prompt, follow, ready_prompt
 from .memory import Memory
 from .state import Conversation, ManagerState
 from .tools import BrokerClient, SecretaryClient
@@ -264,6 +264,18 @@ class Manager:
     async def post(self, conv, text):
         await self.slack.post(conv.channel, conv.thread_ts, text)
 
+    async def machine_ready(self, conv_key, member, text, ok=True):
+        """The secretary says a machine this manager had powered on for `member` is ready
+        (or failed, timed out; #134): a turn in the conversation that asked, so the work
+        that needed it goes on (e.g. a task submitted now) or the member hears why not."""
+        conv = self.state.conversations.get(conv_key)
+        if conv is None or member not in self.lab.humans:
+            log.warning("ready message for an unknown conversation %s / %s", conv_key, member)
+            return
+        private = conv.channel.startswith("D")
+        reply = await self._turn(conv, member, private, ready_prompt(text, ok))
+        await self.post(conv, reply)
+
     async def finished(self, conv, task, view):
         """The wrap-up of a finished task (posted by the follow-up, which retries a failed
         post without a new turn)."""
@@ -357,7 +369,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
             status_app(_read_secret(f"{CONFIG}/monitor-token"), usage, events,
                        check=(lambda: probe_now(usage, seat)) if seat else None,
                        github=lambda: GH.problems(lab, agent_id), activity=mgr.activity,
-                       now=mgr.now, pool=mgr.pool),
+                       now=mgr.now, pool=mgr.pool, ready=mgr.machine_ready),
             host=host, port=port, log_level="warning"))
         status_server.install_signal_handlers = lambda: None   # this process handles signals
         asyncio.create_task(status_server.serve())

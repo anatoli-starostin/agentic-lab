@@ -2,9 +2,14 @@
 with, to power that member's machines on or off and to claim or give back shared VMs: the same
 things the member could ask the secretary in Slack, without switching to it.
 
-    POST /v1/power        {"member", "host" | "worker", "action": "on" | "off" | "force_off"}
+    POST /v1/power        {"member", "host" | "worker", "action": "on" | "off" | "force_off",
+                           "conv"?}
     POST /v1/shared_vms   {"member", "action": "claim" | "release" | "status",
-                           "count"?, "pool"?, "host"?}
+                           "count"?, "pool"?, "host"?, "conv"?}
+
+`conv`: the manager's conversation asking. A power-on answers at once with an ETA, and the
+secretary tells the manager (its /v1/ready) when each machine is ready or failed, for that
+conversation (starts.py, #134).
 
 Served on the tailnet, on its own port (API_PORT), apart from the web UI. Every call
 carries the manager's bearer token (`api:<manager>`, apply.py), and the token, not what
@@ -72,6 +77,11 @@ def app(sec, tokens):
                 {"error": f"{lab.display_name(m)} doesn't act for {member!r}"}, status_code=403)
         return m, body, None
 
+    def notify(m, body):
+        conv = body.get("conv")
+        return ({"kind": "manager", "manager": m, "conv": conv}
+                if isinstance(conv, str) and conv else None)
+
     async def power(request):
         m, body, bad = await checked(request)
         if bad:
@@ -88,7 +98,7 @@ def app(sec, tokens):
         log.info("%s asks to power %s %s for %s", m, action, host, body["member"])
         text = await sec.power(host, action,
                                f"{name}'s request, through {lab.display_name(m)}",
-                               asked_by=body["member"])
+                               asked_by=body["member"], notify=notify(m, body))
         return JSONResponse({"text": text})
 
     async def shared_vms(request):
@@ -106,7 +116,7 @@ def app(sec, tokens):
         log.info("%s asks shared_vms %s for %s", m, action, body["member"])
         text = await sec.shared_vms(action, body["member"], count=count, pool=body.get("pool"),
                                     host=body.get("host"), force=False,
-                                    asked_by=body["member"])
+                                    asked_by=body["member"], notify=notify(m, body))
         return JSONResponse({"text": text})
 
     return Starlette(routes=[Route("/v1/power", power, methods=["POST"]),

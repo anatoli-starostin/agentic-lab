@@ -26,7 +26,7 @@ def client(sec, tokens=TOK):
 def recorder(sec):
     calls = []
 
-    async def power(host, action, why="", asked_by=None):
+    async def power(host, action, why="", asked_by=None, notify=None):
         calls.append((host, action, asked_by, why))
         return f"{host}: powering {action}"
     sec.power = power
@@ -129,7 +129,7 @@ def test_a_release_through_the_manager_is_never_forced(tmp_path, monkeypatch):
     seen = {}
 
     async def shared_vms(action, member, count=1, pool=None, host=None, force=False,
-                         asked_by=None):
+                         asked_by=None, notify=None):
         seen.update(action=action, member=member, force=force, asked_by=asked_by)
         return "ok"
     sec.shared_vms = shared_vms
@@ -147,13 +147,13 @@ class FakeSecretary:
     def __init__(self, fail=None):
         self.calls, self.fail = [], fail
 
-    async def power(self, member, action, host=None, worker=None):
+    async def power(self, member, action, host=None, worker=None, conv=None):
         self.calls.append(("power", member, action, host, worker))
         if self.fail:
             raise WorkerError(self.fail)
         return "powering on"
 
-    async def shared_vms(self, member, action, count=None, pool=None, host=None):
+    async def shared_vms(self, member, action, count=None, pool=None, host=None, conv=None):
         self.calls.append(("shared_vms", member, action, count))
         return "Gave Bob 1 shared VM(s)"
 

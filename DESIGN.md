@@ -145,6 +145,17 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   homes are private.
 - **Notices**: daily, credentials and GitHub bot tokens expiring within 14 days; lab-wide
   notices go to an optional `announcements` channel.
+- **Powering on answers at once** (#134, `secretary/starts.py`): the start is sent without
+  waiting for the cloud (Nebius `--async`; a claim starts its VMs at the same time), the
+  reply says when it should be ready (the median of that machine's last 5 starts, else its
+  pool's, else the lab's, else 2 min; from `ready` events), and the machine is watched each
+  round (a file, kept across restarts) until it is **ready** (every lab agent on it
+  answers, a shared VM's worker of its holder holds the lease, no catch-up deploy still
+  running), **failed** (the cloud still says stopped or in error 3 min after the start: a
+  shared VM goes back to the pool, and the announcements say so) or **timed out** (not
+  ready after 15 min). Whoever asked is told where they asked: the Slack conversation, or
+  the manager that asked for its member (its `/v1/ready`, a turn in that conversation, so
+  the work that needed the machine goes on). A power-off ends the watch.
 - **Chat**: a Claude agent with tools over the lab's state and the power, token-request and
   admin tools; admin-only tools are checked in code.
 

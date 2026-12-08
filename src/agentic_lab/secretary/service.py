@@ -41,6 +41,7 @@ from . import onboarding as O
 from . import catchup as CU
 from . import overview as OV
 from . import pool as PL
+from . import starts as ST
 from . import power as P
 from . import visibility as V
 from .status import check_seat, collect, keep_readings, manager_status
@@ -88,6 +89,12 @@ class Secretary:
     onboardings = None          # newcomers being onboarded (onboarding.py), once serving
     pool = None                 # shared VMs' assignments (pool.py), once serving
     on_pool_change = None       # () -> awaitable: tell the managers (serve() sets it)
+    starts = None               # machines being powered on (starts.py), once serving
+    manager_tokens = {}         # manager -> the secretary's token there (telling it)
+
+    @staticmethod
+    def booting(host):          # serve(): a catch-up on boot still running there
+        return False
 
     def __init__(self, lab, latest, workers, brain, state, slack=None):
         self.lab, self.latest, self.workers = lab, latest, workers
@@ -102,6 +109,7 @@ class Secretary:
         self.intake = Intake(os.path.expanduser(STATE))     # the same store the intake serves
         self.onboardings = O.Onboardings(f"{STATE}/onboarding.json")
         self.pool = PL.Assignments(os.path.expanduser(f"{STATE}/pool.json"))
+        self.starts = ST.Starts(os.path.expanduser(f"{STATE}/starts.json"))
 
     def ctx(self, human=None, conv=None):
         """The tools' view of the lab, for one turn on behalf of `human` (a lab member), in
@@ -115,11 +123,12 @@ class Secretary:
             request_token=lambda member: self.request_token(member, asked_by=human),
             announce=self.announce, save=self.state.save,
             power=lambda host, action: self.power(host, action, f"asked by {who} {self.via}",
-                                                  asked_by=human),
+                                                  asked_by=human, notify=self.here(conv)),
             host_of=lambda agent: P.host_of(self.lab, agent),
             shared_vms=lambda action, count=1, pool=None, host=None, member=None,
             force=False: self.shared_vms(action, member or human, count=count, pool=pool,
-                                         host=host, force=force, asked_by=human),
+                                         host=host, force=force, asked_by=human,
+                                         notify=self.here(conv)),
             member_secret=lambda action, name=None, member=None: self.member_secret(
                 action, name, member or human, asked_by=human, conv=conv),
             power_history=lambda host=None, hours=48: self.power_history(host, hours),
@@ -600,10 +609,12 @@ class Secretary:
                 + (f"I stop it myself once it has been idle for {stop} min."
                    if stop else "It has no idle stop (idle_stop_min: 0)."))
 
-    async def power(self, host, action, why="asked in Slack", asked_by=None):
+    async def power(self, host, action, why="asked in Slack", asked_by=None, notify=None):
         """`asked_by`: the member asking (None: the secretary itself, e.g. an idle stop).
         Who may: _power_refused. A busy machine is powered off only with `force_off`, once
-        the member asking has confirmed losing what it names."""
+        the member asking has confirmed losing what it names. Powering on doesn't wait for
+        the cloud: the reply has an ETA, and `notify` (a target: here()) is told when it's
+        ready or failed (starts.py, check_starts)."""
         if action in ("on", "off", "force_off") and asked_by is not None:
             refused = self._power_refused(host, action, asked_by)
             if refused:
@@ -619,6 +630,8 @@ class Secretary:
                 await P.start(self.lab, host)
             else:
                 await P.stop(self.lab, host)
+                if self.starts is not None and host in self.starts.pending():
+                    self.starts.done(host)      # powered off while starting: not a failure
         except P.PowerError as e:
             return f"couldn't: {e}"
         if self.events is not None:
@@ -640,7 +653,97 @@ class Secretary:
             except Exception:
                 log.exception("catch-up on boot of %s", host)
         await self.announce(f":electric_plug: {host} powering {verb} ({why}).")
-        return f"{host}: powering {verb}; it takes a minute or two" + (f". {note}" if note else "")
+        if verb == "on":
+            self.watch_start(host, notify, asked_by)
+            return (f"{host}: powering on, ready in {self.eta(host)}"
+                    + ("; I'll say here when it is (or if it fails)" if notify else "")
+                    + (f". {note}" if note else ""))
+        return f"{host}: powering off; it takes a minute or two" + (f". {note}" if note else "")
+
+    # ── machines being powered on (starts.py, #134) ──────────────────────────
+
+    @staticmethod
+    def here(conv):
+        """The notify target for a Slack conversation (None: no conversation)."""
+        if conv is None:
+            return None
+        return {"kind": "slack", "channel": conv.channel, "thread_ts": conv.thread_ts}
+
+    def eta(self, host):
+        events = self.events.read(since=dt.timedelta(days=14), limit=5000) \
+            if self.events is not None else []
+        return ST.say_eta(ST.eta_s(self.lab, host, events))
+
+    def watch_start(self, host, notify=None, member=None):
+        if self.starts is not None:
+            self.starts.watch(host, notify, member)
+
+    async def check_starts(self):
+        """Every round: the machines being powered on; tell whoever asked when each is
+        ready, failed or timed out (starts.readiness)."""
+        state = (self.latest or {}).get("state") or {}
+        for host, rec in (self.starts.pending() if self.starts is not None else {}).items():
+            try:
+                power = await P.status(self.lab, host)
+            except Exception as e:
+                power = None
+                log.warning("start of %s: no power state (%s)", host, e)
+            what, why = ST.readiness(self.lab, host, rec, state, power, self.booting(host))
+            if what is None:
+                continue
+            self.starts.done(host)
+            secs = ST.elapsed(rec)
+            member = rec.get("member")
+            w = self.lab.pool_worker(host, member) if (member and self.lab.pool_of(host)) else None
+            if what == "ready":
+                if self.events is not None:
+                    self.events.add("ready", f"{host} ready in {int(secs)} s", host=host,
+                                    seconds=int(secs))
+                text = (f":white_check_mark: {host} is ready"
+                        + (f": tasks go to worker {w}" if w else "")
+                        + f" (took {ST.took(secs)}).")
+            elif what == "failed":
+                if self.events is not None:
+                    self.events.add("power", f"{host} didn't start: {why}", host=host,
+                                    action="on", why="start failed")
+                text = f":x: {host} didn't start: {why}."
+                if w and self.pool.release(member, [host]):
+                    text += " It's back in the pool: ask again for another shared VM."
+                    await self._pool_changed()
+                await self.announce(f":warning: {host} didn't start: {why}.")
+            else:
+                text = (f":hourglass: {host} isn't ready after {ST.took(secs)} ({why}). "
+                        "I've stopped watching it; an admin can look (lab doctor).")
+            for target in rec.get("notify") or []:
+                try:
+                    await self.tell(target, text, member, what == "ready")
+                except Exception:
+                    log.exception("telling %s about %s", target, host)
+
+    async def tell(self, target, text, member=None, ok=True):
+        """Say `text` where a start was asked for: a Slack conversation, or the manager
+        that asked (its /v1/ready: it gets a turn in that conversation)."""
+        if target.get("kind") == "slack":
+            if self.slack is None:
+                return
+            uid = (self.lab.humans.get(member) or {}).get("slack_user") if member else None
+            channel = target.get("channel") or ""
+            if uid and not channel.startswith("D"):     # in a channel's thread: tag them
+                text = f"<@{uid}> {text}"
+            await self.slack.post(channel, target.get("thread_ts"), text)
+        elif target.get("kind") == "manager":
+            m = target.get("manager")
+            token = self.manager_tokens.get(m)
+            if not token:
+                log.warning("no token to tell manager %s", m)
+                return
+            name, port = self.lab.address(m)
+            async with httpx2.AsyncClient(timeout=15) as c:
+                r = await c.post(f"http://{name}:{port}/v1/ready",
+                                 headers={"Authorization": f"Bearer {token}"},
+                                 json={"conv": target.get("conv"), "member": member,
+                                       "text": text, "ok": ok})
+                r.raise_for_status()
 
     # ── shared VMs (pool.py) ─────────────────────────────────────────────────
 
@@ -664,7 +767,7 @@ class Secretary:
                         self._power_states())
 
     async def shared_vms(self, action, member, count=1, pool=None, host=None, force=False,
-                         asked_by=None):
+                         asked_by=None, notify=None):
         """Shared VMs (pool.py): `status`, `claim` `count` for `member`, or `release` theirs
         (`host`, or all). Members act for themselves; admins for anyone."""
         if action == "status":
@@ -677,10 +780,10 @@ class Secretary:
             return (f"refused: members get and give back shared VMs for themselves; for "
                     f"someone else, an admin ({self.admins()}).")
         if action == "claim":
-            return await self._claim(member, int(count or 1), pool, asked_by)
+            return await self._claim(member, int(count or 1), pool, asked_by, notify)
         return await self._release(member, host, force, asked_by)
 
-    async def _claim(self, member, count, pool, asked_by):
+    async def _claim(self, member, count, pool, asked_by, notify=None):
         power = self._power_states()
         try:
             took = self.pool.claim(self.lab, member, count, pool, by=asked_by, power=power)
@@ -707,18 +810,31 @@ class Secretary:
                     lines.append(f"{h}: running; worker {w} takes tasks within a minute")
                 continue
             if power.get(h) == "STARTING":      # on its way up already
-                lines.append(f"{h}: starting (a few minutes); then tasks go to worker {w}")
+                self.watch_start(h, notify, member)
+                lines.append(f"{h}: starting, ready in {self.eta(h)}; then tasks go to "
+                             f"worker {w}")
                 continue
-            r = await self.power(h, "on", f"shared VM for {name}")
+            lines.append(None)                  # powered on below, all at once
+        starting = [h for h, ln in zip(took, lines) if ln is None]
+        results = await asyncio.gather(*(self.power(h, "on", f"shared VM for {name}",
+                                                    notify=notify) for h in starting))
+        for h, r in zip(starting, results):
+            w = self.lab.pool_worker(h, member)
             if r.startswith("couldn't"):
                 self.pool.release(member, [h])
-                lines.append(f"{h}: {r}; not given")
+                if self.starts is not None:
+                    self.starts.done(h)
+                line = f"{h}: {r}; not given"
             else:
-                lines.append(f"{h}: powering on (a few minutes); then tasks go to worker {w}")
+                self.watch_start(h, None, member)       # whose: its worker's lease counts
+                line = f"{h}: powering on, ready in {self.eta(h)}; then tasks go to worker {w}"
+            lines[lines.index(None)] = line
         await self._pool_changed()
         given = [ln for ln in lines if not ln.endswith("not given")]
+        later = notify and any("ready in" in ln for ln in given)
         return (f"Gave {name} {len(given)} shared VM(s) of {len(took)} taken:\n"
                 + "\n".join(f"- {ln}" for ln in lines)
+                + ("\nI'll say here when each is ready (or if one fails)." if later else "")
                 + "\nEach is theirs until it's stopped (idle "
                 + ", ".join(sorted({str(self.lab.hosts[h].get('idle_stop_min')) for h in took}))
                 + " min, or released). Their manager sends tasks to that worker.")
@@ -915,7 +1031,7 @@ class Secretary:
             return "no event log here"
         rows = []
         for e in self.events.read(since=dt.timedelta(hours=hours), limit=2000):
-            if e.get("kind") != "power":
+            if e.get("kind") not in ("power", "ready"):     # and when each came up (#134)
                 continue
             h = e.get("host") or (e.get("text") or "").split(" ", 1)[0]
             if host and h != host:
@@ -1523,6 +1639,8 @@ async def serve(lab_path, host, port):
                 if rounds["n"] % 4 == 0:        # power and idle stops: from the new snapshot
                     await check_power()
                 rounds["n"] += 1
+                if sec.starts is not None and sec.starts.pending():    # being powered on (#134)
+                    await sec.check_starts()
             except Exception:
                 log.exception("collecting the lab's state failed")
             try:
@@ -1547,6 +1665,8 @@ async def serve(lab_path, host, port):
                     ManagerState(os.path.expanduser(f"{STATE}/chat")))
     sec.events = events
     sec.on_power_on = on_power_on
+    sec.manager_tokens = managers           # telling a manager its member's machine is ready
+    sec.booting = lambda h: bool(booting.get(h)) and not booting[h].done()
     sec.on_pool_change = push_pool
     slack_env = _env_file(_read_secret(f"{CONFIG}/slack.env"))
     if slack_env.get("SLACK_BOT_TOKEN") and slack_env.get("SLACK_APP_TOKEN"):

@@ -6,11 +6,16 @@
     POST /v1/usage/check       {"limits": ...}: read the seat's limits now (one tiny request)
     POST /v1/pool              {"at", "rows"}: the shared VMs as the secretary sees them
                                (secretary/pool.py), kept for the manager's shared_vms tool
+    POST /v1/ready             {"conv", "member", "text", "ok"}: a machine this manager had
+                               powered on for its member is ready (or failed, #134): a turn
+                               in that conversation (Manager.machine_ready)
 
 Workers answer the same over MCP; a manager has no MCP server, so it serves this instead.
 """
+import asyncio
 import datetime as dt
 import hmac
+import logging
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -20,7 +25,11 @@ from starlette.routing import Route
 from ..configrepo import applied_versions
 
 
-def app(token, usage, events, check=None, github=None, activity=None, now=None, pool=None):
+log = logging.getLogger("agentic_lab.manager")
+
+
+def app(token, usage, events, check=None, github=None, activity=None, now=None, pool=None,
+        ready=None):
     def authorized(request):
         scheme, _, given = request.headers.get("authorization", "").partition(" ")
         return scheme.lower() == "bearer" and token and hmac.compare_digest(
@@ -68,6 +77,33 @@ def app(token, usage, events, check=None, github=None, activity=None, now=None, 
         pool.update(at=d.get("at"), rows=rows)
         return JSONResponse({"ok": True})
 
+    pending = set()     # the turns started by /v1/ready (kept until done)
+
+    async def put_ready(request: Request):
+        if not authorized(request):
+            return JSONResponse({"error": "unknown token"}, status_code=401)
+        if ready is None:
+            return JSONResponse({"error": "not handled here"}, status_code=404)
+        try:
+            d = await request.json()
+            conv, text = d["conv"], d["text"]
+            if not (isinstance(conv, str) and isinstance(text, str)):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            return JSONResponse({"error": "expected {conv, member, text, ok}"},
+                                status_code=400)
+
+        async def run():
+            try:
+                await ready(conv, d.get("member"), text[:2000], bool(d.get("ok", True)))
+            except Exception:
+                log.exception("the secretary's ready message for %s", conv)
+        t = asyncio.create_task(run())      # a turn takes a while: answer the secretary now
+        pending.add(t)
+        t.add_done_callback(pending.discard)
+        return JSONResponse({"ok": True}, status_code=202)
+
     return Starlette(routes=[Route("/v1/status", status, methods=["GET"]),
                              Route("/v1/usage/check", check_usage, methods=["POST"]),
-                             Route("/v1/pool", put_pool, methods=["POST"])])
+                             Route("/v1/pool", put_pool, methods=["POST"]),
+                             Route("/v1/ready", put_ready, methods=["POST"])])

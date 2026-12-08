@@ -184,6 +184,19 @@ async def follow(state, workers, post, finished, stop: asyncio.Event, mention=No
             pass
 
 
+def ready_prompt(text, ok=True):
+    """The turn when the secretary says a machine you had powered on is ready (#134)."""
+    return ("[lab] A message from the secretary (not from the member) about a machine you "
+            f"had it power on for them:\n{text}\n\n"
+            + ("If the member asked you for work that needed it, go on with that now (e.g. "
+               "submit the task to that worker) and tell them in a line or two; if not, "
+               "just tell them it's ready."
+               if ok else
+               "Tell the member, briefly, and what they can do instead (another shared VM, "
+               "try later, ask an admin). Don't retry by yourself.")
+            + " If there's nothing to say, reply with exactly <silent>.")
+
+
 def finished_prompt(task, view):
     r = view.get("result") or {}
     lines = [f"[lab] Task {task.task_id} on {task.worker} (for {task.requester}) has finished: "

@@ -113,8 +113,8 @@ def test_nothing_when_catch_ups_are_off_or_nothing_takes_tasks_there(tmp_path):
 def test_the_power_on_reply_says_so(monkeypatch):
     _, sec, done = setup(monkeypatch)
     sec.on_power_on = lambda host: "It missed a deploy." if host == "gpu-a" else None
-    assert power(sec, "gpu-a", "on", "alice").endswith("a minute or two. It missed a deploy.")
-    assert power(sec, "gpu-b", "on", "alice").endswith("a minute or two")
+    assert power(sec, "gpu-a", "on", "alice").endswith("ready in about 2 min. It missed a deploy.")
+    assert power(sec, "gpu-b", "on", "alice").endswith("ready in about 2 min")
     assert done == [("on", "gpu-a"), ("on", "gpu-b")]
 
 

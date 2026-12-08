@@ -91,13 +91,14 @@ class SecretaryClient:
             raise WorkerError(f"secretary: {d.get('error') or r.status_code}")
         return d.get("text", "")
 
-    async def power(self, member, action, host=None, worker=None):
+    async def power(self, member, action, host=None, worker=None, conv=None):
         return await self._post("/v1/power", {"member": member, "action": action,
-                                              "host": host, "worker": worker})
+                                              "host": host, "worker": worker, "conv": conv})
 
-    async def shared_vms(self, member, action, count=None, pool=None, host=None):
+    async def shared_vms(self, member, action, count=None, pool=None, host=None, conv=None):
         return await self._post("/v1/shared_vms", {"member": member, "action": action,
-                                                   "count": count, "pool": pool, "host": host})
+                                                   "count": count, "pool": pool, "host": host,
+                                                   "conv": conv})
 
 
 def _text(s):
@@ -116,6 +117,12 @@ def _secretary_refused(ctx):
         return ("this manager has no way to ask the secretary yet (lab apply gives it one): "
                 "the member asks it in Slack")
     return None
+
+
+def _conv_key(ctx):
+    """This conversation, for the secretary to answer in when a machine is ready (#134)."""
+    conv = getattr(ctx, "conv", None)
+    return getattr(conv, "key", None)
 
 
 def _pending_visible(ctx, r):
@@ -193,7 +200,7 @@ def build(ctx):
         try:
             return _text(await ctx.secretary.shared_vms(
                 ctx.requester, action, count=args.get("count"), pool=args.get("pool"),
-                host=args.get("host")))
+                host=args.get("host"), conv=_conv_key(ctx)))
         except WorkerError as e:
             return _err(e)
 
@@ -215,7 +222,7 @@ def build(ctx):
         try:
             return _text(await ctx.secretary.power(
                 ctx.requester, args.get("action") or "on", host=args.get("host"),
-                worker=args.get("worker")))
+                worker=args.get("worker"), conv=_conv_key(ctx)))
         except WorkerError as e:
             return _err(e)
 

@@ -148,11 +148,13 @@ async def status(lab, host):
 
 
 async def start(lab, host):
+    """Asks the cloud to start it, without waiting for it to run (#134: the secretary
+    watches it, starts.py). EC2's start never waits; Nebius's waits unless --async."""
     h = _host(lab, host)
     if h["provider"] == "aws":
         await _aws(h, "start_instances")
         return
-    await _cli("compute", "instance", "start", "--id", h["instance"])
+    await _cli("compute", "instance", "start", "--id", h["instance"], "--async")
 
 
 async def stop(lab, host):
