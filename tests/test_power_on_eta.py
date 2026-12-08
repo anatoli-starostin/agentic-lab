@@ -217,7 +217,8 @@ def test_the_api_passes_the_managers_conversation_on(tmp_path, monkeypatch):
         return "ok"
     sec.power = power
     c = TestClient(API.app(sec, {"mgr-bob": "tok"}))
-    c.post("/v1/power", json={"member": "bob", "host": "pool-1", "conv": "D9:"},
+    # a machine of bob's own (a shared VM is claimed instead, #138)
+    c.post("/v1/power", json={"member": "bob", "host": "mgr-vm-01", "conv": "D9:"},
            headers={"Authorization": "Bearer tok"})
     assert seen["notify"] == {"kind": "manager", "manager": "mgr-bob", "conv": "D9:"}
 
