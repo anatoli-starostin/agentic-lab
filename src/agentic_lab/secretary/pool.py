@@ -28,6 +28,8 @@ class PoolError(RuntimeError):
 
 # a VM in one of these states can't be given out now: it's on its way down
 NOT_NOW = ("STOPPING", "DELETED", "DELETING")
+# a worker with tasks in these states has something in flight (worker/tasks.py)
+IN_FLIGHT = ("queued", "running", "awaiting_approval", "waiting")
 # ready at once (a claim prefers them: nothing to wait for, and they're billed anyway)
 READY = ("RUNNING",)
 
@@ -175,9 +177,9 @@ def describe(rows, member=None):
 
 def switched_out(state):
     """The workers on shared VMs not worth listing as workers (the Home tab, the dashboard):
-    every member's but the holder's, unless it still has something in flight (tasks, long
-    runs). They aren't idle, they're switched out: the Shared VMs table says whose each VM
-    is. From the snapshot's `pools` rows, so the views need no lab.yaml."""
+    every member's but the holder's, unless it still has something in flight (tasks not yet
+    finished, long runs: past tasks don't count). They aren't idle, they're switched out:
+    the Shared VMs table says whose each VM is. From the snapshot's `pools` rows, so the views need no lab.yaml."""
     agents = (state or {}).get("agents") or {}
     out = set()
     for r in (state or {}).get("pools") or []:
@@ -185,7 +187,8 @@ def switched_out(state):
             if w == r.get("worker"):
                 continue
             a = agents.get(w) or {}
-            if any((a.get("queue") or {}).values()) or a.get("runs"):
+            q = a.get("queue") or {}        # counts by state: finished ones don't count
+            if any(q.get(k) for k in IN_FLIGHT) or a.get("runs"):
                 continue
             out.add(w)
     return out

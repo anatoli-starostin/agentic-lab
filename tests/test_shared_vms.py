@@ -578,7 +578,8 @@ def test_switched_out_workers_are_not_listed_as_idle():
     up = {"up": True, "role": "worker", "queue": {}}
     agents = {"pool-1-alice": {**up, "name": "pool-1-alice", "host": "pool-1"},
               "pool-1-bob": {**up, "name": "pool-1-bob", "host": "pool-1"},
-              "pool-2-alice": {"role": "worker", "name": "pool-2-alice", "host": "pool-2"},
+              "pool-2-alice": {"role": "worker", "name": "pool-2-alice", "host": "pool-2",
+                               "queue": {"done": 3, "failed": 1, "cancelled": 1}},  # past
               "pool-2-bob": {"role": "worker", "name": "pool-2-bob", "host": "pool-2",
                              "queue": {"queued": 1}},    # something in flight: still shown
               "worker-b": {**up, "name": "worker-b", "host": "gpu-b"}}
