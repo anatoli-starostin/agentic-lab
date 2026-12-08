@@ -483,8 +483,10 @@ def _pools(state):
 def _agent_line(aid, a):
     """One agent on its machine: name (its log), role and seat, status and why."""
     st = _st(a)
+    from ..models import label
     who = " · ".join(x for x in (a.get("role"), f"seat {a['human']}" if a.get("human") else "",
-                                 aid if a.get("name") and a.get("name") != aid else "") if x)
+                                 aid if a.get("name") and a.get("name") != aid else "",
+                                 label(a.get("model"))) if x)
     why = " · ".join(x for x in (st.get("hint"), st.get("reason"),
                                  f"since {ago(st['since'])}" if st.get("since") else "") if x)
     q = a.get("queue") or {}

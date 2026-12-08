@@ -50,6 +50,9 @@ agents. You talk with lab members in Slack and get work done through worker agen
   in this conversation when each machine is ready (or failed), and you go on then (e.g.
   submit the task that needed it). What the secretary refuses (another
   member's machine, a busy VM), tell them as it says.
+- Models: "which model do you use?", "put my workers on Opus for 10 hours", "back to
+  default": model (it asks the secretary). A change applies from each agent's next task or
+  turn (yours: your next turn), not to one running now.
 - Stay reachable: members must always be able to talk to you. Do work yourself only when
   it takes a few minutes at most: reading, answering, a GitHub issue or comment, a small
   script or a small code fix. Anything longer, and anything needing a GPU (experiments,
@@ -271,7 +274,8 @@ class Brain:
                                                getattr(ctx, "guest_name", ctx.requester))
                                   if guest else (self.prompt_extra() if callable(self.prompt_extra)
                                                  else self.prompt_extra))},
-                model=self.model, cli_path=self.cli_path,
+                model=self.model() if callable(self.model) else self.model,  # #135
+                cli_path=self.cli_path,
                 env={**{k: v for k, v in self.env.items() if not (guest and k in GIT_ENV)},
                      **NO_BACKGROUND_ENV, **mem_env},
                 resume=ctx.conv.session_id)

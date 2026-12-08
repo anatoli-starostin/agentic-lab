@@ -445,7 +445,7 @@ class SdkRunner:
                            "append": _system_prompt(self.agent_id, task, self.keep_free_gb)
                            + (self.prompt_extra() if callable(self.prompt_extra)
                               else self.prompt_extra)},
-            model=self.model,
+            model=self.model() if callable(self.model) else self.model,   # #135
             env=self.env,
             cli_path=self.cli_path,
             resume=store.get(task.id).session_id,

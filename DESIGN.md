@@ -601,6 +601,8 @@ tailnet: example.ts.net
 announcements: "#lab"                    # optional: lab-wide notices
 auto_catch_up: true                      # optional (default): hosts that missed a deploy catch up
 visibility: private                      # optional (default); team: members see each other's work
+models: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5]   # optional: what members may
+                                         #   choose for their agents from Slack (#135)
 agent_notes: |                           # optional: the lab's conventions, in every agent's prompt
   Results worth keeping go to the bucket example-data (S3: DATA_KEY_ID, DATA_SECRET_KEY).
 humans:
@@ -727,7 +729,20 @@ anything else goes to the broker.
 - **Every agent is attached to a human, in terms of tokens**: `human:` names the member whose
   Claude seat it runs on (a `claude setup-token` token, valid a year). Who may *use* the
   agent is set separately (`access`). No per-token billing in this version.
-- **Models**: per agent in `lab.yaml` (`model:`), else Claude Code's default.
+- **Models**: per agent in `lab.yaml` (`model:`, or its pool's), else Claude Code's default.
+  Members change their own agents' model from Slack, without a deploy (#135, `models.py`):
+  the secretary's `model` tool (`status`, `set` for one agent, their workers, their manager
+  or all, optionally for `hours` or `until` a time in their own zone, `reset`), or their
+  manager's `model` tool, which asks it (`POST /v1/model`, as for #132). Only the models
+  `lab.yaml` lists (`models:`, default Opus, Sonnet and Haiku 5.5) may be chosen; aliases
+  ("opus", "sonnet 5.5") name one. A member changes their own agents, an admin anyone's (and
+  the member is told); a manager shared by the lab: admins only. The secretary keeps the
+  overrides (`models.json`, under a lock) and pushes them to the agent (a worker's
+  `set_model` tool, a manager's `/v1/model`: the secretary's token only), which keeps it in a
+  file (a restart keeps it) and reads it at each task or turn start: a running task keeps
+  its model. Every round it ends overrides whose time is up (the member is told) and puts
+  right any agent that reports otherwise, so a stopped one gets it when it's back. The
+  dashboard and the Home tab show each agent's model, "(chosen)" for an override.
 - **Context**: managers auto-compact at 17% of the window (`compact_percent`); others at
   Claude's default.
 
@@ -905,6 +920,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-10-22 | **Hosts that missed a deploy catch up automatically** (#61), to the commit of `main` the rest of the lab runs: triggered by the secretary, deferred while tasks are active, 3 attempts then admins are told; `auto_catch_up: false` to opt out. |
 | 2026-11-30 | **Shared VMs** (§4.6): a pool of cloud VMs with one worker per member on each, taken in turns. The secretary assigns them under a lock (never one VM to two members), the workers take tasks only with the VM's lease, and a VM goes back to the pool when it's stopped. |
 | 2026-11-30 | **A pool's workers are described once** (`pools:`), made for each of its hosts when lab.yaml is read: 100 shared VMs are 100 lines, not thousands. |
+| 2026-12-08 | **Members choose their agents' model from Slack** (#135): an override the secretary keeps and pushes (lab.yaml stays the default), from the next task or turn, never mid-session; allowed models listed in lab.yaml. |
 
 ## 14. Open questions
 

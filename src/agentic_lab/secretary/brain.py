@@ -25,7 +25,7 @@ TOOL_NAMES = ("lab_state", "worker_tasks", "task_result", "ask_member_for_claude
               "announce", "power", "power_history", "read_lab_config", "propose_lab_change", "offer_deploy",
               "check_slack_app", "request_slack_app", "request_github_token",
               "redraw_app_icon", "request_github_app", "check_github_app",
-              "approval_timeout", "member_secret", "shared_vms")
+              "approval_timeout", "member_secret", "shared_vms", "model")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 # a newcomer being onboarded (onboarding.py) gets these and nothing else
 ONBOARDING_NAMES = ("onboarding_status", "onboarding_answer", "onboarding_confirm",
@@ -57,6 +57,9 @@ agents. You keep the lab running and answer questions about it, in Slack.
   member's tasks there; they're theirs until stopped (idle stop, or release), then back in
   the pool. Never power a shared VM on with power: only a claim gives it out. Releasing a
   busy one needs force, after they confirm losing that work.
+- Agents' models ("switch my H100 worker to Opus", "put all my workers on Sonnet for the
+  next 10 hours", "what model does my manager use?", "back to default"): model. A change
+  applies from each agent's next task or turn; say so.
 - A member's keys for outside services ("store my W&B key as WANDB_API_KEY for my
   agents"): member_secret. Values only ever go through its one-time link; if someone
   pastes a key in Slack, don't repeat it, tell them to revoke it and use the link.
@@ -289,6 +292,30 @@ def build_tools(ctx):
         return text(await ctx.approval_timeout(args.get("member"), args.get("minutes"),
                                                args.get("until")))
 
+    @tool("model", "The Claude model of a member's agents (their workers and managers). "
+          "`action`: 'status' (default: what each runs, and whether it's lab.yaml's or a "
+          "chosen one), 'set' (`model`: an allowed id or opus / sonnet / haiku), 'reset' "
+          "(back to lab.yaml's). Which agents: `agent` (an id or name), else `which` "
+          "('workers', 'manager', or 'all', the default). Optional end of a set: `hours` "
+          "(e.g. 10 for \"the next 10 hours\") or `until` (the member's own time, e.g. "
+          "2026-12-09T18:00). It applies from each agent's next task or turn. `member`: a "
+          "lab id (default: whoever asks; only admins change someone else's).",
+          {"type": "object", "properties": {"action": {"type": "string"},
+                                            "member": {"type": "string"},
+                                            "agent": {"type": "string"},
+                                            "which": {"type": "string"},
+                                            "model": {"type": "string"},
+                                            "hours": {"type": "number"},
+                                            "until": {"type": "string"}}})
+    async def model(args):
+        return text(await ctx.model(args.get("action") or "status",
+                                    member=args.get("member") or None,
+                                    agent=args.get("agent") or None,
+                                    which=args.get("which") or None,
+                                    model=args.get("model") or None,
+                                    until=args.get("until") or None,
+                                    hours=args.get("hours")))
+
     @tool("shared_vms", "Shared VMs (pools of machines taken in turns, one member at a "
           "time). `action`: 'status' (every shared VM: on or off, whose, free), 'claim' "
           "(give the member `count` free ones, all or none, and power them on; `pool` if "
@@ -405,7 +432,7 @@ def build_tools(ctx):
                                                request_slack_app, request_github_token,
                                                redraw_app_icon, request_github_app,
                                                check_github_app, approval_timeout, shared_vms,
-                                               member_secret])
+                                               member_secret, model])
 
 
 class SecretaryBrain:

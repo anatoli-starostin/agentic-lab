@@ -65,7 +65,9 @@ _TOP = {"lab": (str, True), "tailnet": (str, False), "trust_tailnet": (bool, Fal
         # what members see of each other's work: "private" (default) or "team" (#62)
         "visibility": (str, False),
         # shared VMs' workers, described once per pool (hosts with pool: get them)
-        "pools": (dict, False)}
+        "pools": (dict, False),
+        # the Claude models members may choose for their agents from Slack (#135)
+        "models": (list, False)}
 _HUMAN = {"name": (str, False), "slack_user": (str, False), "channels": (list, False),
           "admin": (bool, False),           # may see every agent's log in the web UI
           # how the web UI recognises them (tailscale whois): their own agents' logs
@@ -363,6 +365,10 @@ def check(lab: Lab, today: dt.date | None = None):
                 E(cw, "timeout_s must be positive")
             if ch.get("on_timeout", "deny") != "deny":
                 E(cw, "on_timeout must be 'deny' (a timeout never approves)")
+
+    for i, m in enumerate(lab.data.get("models") or []):
+        if not (isinstance(m, str) and m.startswith("claude-")):
+            E(f"models[{i}]", f"expected a Claude model id like claude-sonnet-5-5, got {m!r}")
 
     if "onboarding" in lab.data:
         from ..secretary.onboarding import check_config

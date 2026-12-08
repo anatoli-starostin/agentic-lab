@@ -155,10 +155,12 @@ def write_inbox_file(workdir, name, b64):
 
 def build_mcp(agent_id, store: T.TaskStore, access: Access, guardrails, health=None,
               usage=None, workdir=None, events=None, check=None, runs=None, github=None,
-              live=None, lease=None):
+              live=None, lease=None, model=None):
     """The worker's MCP server. `guardrails()` returns its current settings and grants;
     `check()` probes the seat's limits now; `runs`: its RunStore (long runs); `lease`: a
-    Lease if it runs on a shared VM (it takes tasks only while it holds it)."""
+    Lease if it runs on a shared VM (it takes tasks only while it holds it); `model`: its
+    models.Choice (the secretary may change it, #135)."""
+    choice = model                  # (set_model's own argument is called model)
     mcp = MCPServer(name=f"agentic-lab worker {agent_id}",
                     instructions="Submit tasks to this worker and follow them.")
 
@@ -313,11 +315,27 @@ def build_mcp(agent_id, store: T.TaskStore, access: Access, guardrails, health=N
             lease.set(active)
         return await health_now()
 
+    @mcp.tool(description="For the secretary (#135): the Claude model this worker runs from "
+              "its next task on (`model`: an allowed model id; empty: back to lab.yaml's). A "
+              "running task keeps its model. Then reports health as health_check does.")
+    async def set_model(ctx: Context, model: str = "") -> dict:
+        if not who(ctx).readonly:
+            raise ToolError("access denied: only the secretary changes a worker's model")
+        if choice is None:
+            raise ToolError(f"{agent_id} can't change its model (an older setup)")
+        try:
+            choice.set(model or None)
+        except ValueError as e:
+            raise ToolError(str(e))
+        return await health_now()
+
     async def health_now():
         # nvidia-smi can take seconds: not in the event loop serving the other calls
         h = await asyncio.to_thread(health or default_health, agent_id, store)
         if lease is not None:
             h["pool"] = {"host": lease.host, "active": lease.active}
+        if choice is not None:
+            h["model"] = choice.report()     # what it runs, and whether it's an override
         if github is not None:
             h["github"] = github()          # identities that don't work right now (#64)
         from ..configrepo import applied_versions
