@@ -12,7 +12,8 @@ the call says, decides which manager is asking. The member is the one the manage
 talking with (its code decides that from the Slack event, never its LLM); the secretary
 accepts only a member the manager serves: its own member, or any member for a manager with
 `access: shared`. What the member may do is then decided as for a Slack request: their own
-machines only (_power_refused), shared VMs for themselves only; a busy machine is
+machines only (_power_refused), shared VMs for themselves only and only by claiming
+(even an admin's manager: powered on unclaimed, a shared VM is billed and takes no task); a busy machine is
 powered off only with `force_off`, which the manager sends once the member has confirmed
 losing what the secretary named (as in Slack); a shared VM's release is never forced.
 """
@@ -84,6 +85,13 @@ def app(sec, tokens):
         if host is None:
             return JSONResponse({"error": "name a machine (host) or a worker on it"},
                                 status_code=400)
+        if action == "on" and lab.pool_of(host):
+            # a shared VM is powered on by claiming it, admin or not: on, unclaimed, it's
+            # billed and no worker there takes a task
+            return JSONResponse({"text": (
+                f"refused: {host} is a shared VM (pool {lab.pool_of(host)}): powering it on "
+                "doesn't give it to the member. Use shared_vms with action claim: it gives "
+                "them a free one (running ones first) and powers it on.")})
         name = sec._name(body["member"])
         log.info("%s asks to power %s %s for %s", m, action, host, body["member"])
         text = await sec.power(host, action,

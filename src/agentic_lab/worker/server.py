@@ -185,9 +185,11 @@ def build_mcp(agent_id, store: T.TaskStore, access: Access, guardrails, health=N
         with submitting:
             if lease is not None and not lease.active:
                 raise ToolError(f"{agent_id} is on a shared VM ({lease.host}) that isn't "
-                                "assigned to its member now: the member asks the secretary "
-                                "for a shared VM first (e.g. \"I need a shared VM\"), then "
-                                "the task goes to the worker on the VM they're given.")
+                                "assigned to its member now. Claim one first: a manager's "
+                                "shared_vms with action claim (it powers it on), or the "
+                                "member asks the secretary (\"I need a shared VM\"); then "
+                                "send the task to the member's worker on the VM they're "
+                                "given. Powering a shared VM on doesn't assign it.")
             if time.monotonic() < stopping["until"]:
                 if stopping["why"] == "update":
                     raise ToolError(f"{agent_id}'s machine missed a deploy while it was off "

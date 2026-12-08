@@ -176,7 +176,8 @@ def build(ctx):
     @tool("shared_vms", "The lab's shared VMs (machines taken in turns, one member at a "
           "time). action `status` (default): which are free, whose the others are, and which "
           "worker of the member's is on each. `claim` (`count`, `pool`): the secretary gives "
-          "the member that many free ones and powers them on. `release` (`host`, or all of "
+          "the member that many free ones and powers them on: you can do this yourself, the "
+          "member needn't ask the secretary. `release` (`host`, or all of "
           "theirs): gives them back (stops them). For the member you're talking with, and only "
           "when they ask.",
           {"type": "object", "properties": {
@@ -201,8 +202,9 @@ def build(ctx):
           "(name the worker or its host). action `on` (default): it stops by itself once "
           "idle. `off`: refused while it's busy, saying with what; `force_off` stops it "
           "anyway, losing that: only after the member has confirmed it. Only for the member "
-          "you're talking with, when they ask for it or for the work they asked for. Shared "
-          "VMs: shared_vms claim gets one; off (or shared_vms release) gives it back.",
+          "you're talking with, when they ask for it or for the work they asked for. Never "
+          "for a shared VM's power-on: shared_vms with action claim gets one (it powers it "
+          "on); off (or shared_vms release) gives it back.",
           {"type": "object", "properties": {
               "action": {"type": "string", "enum": ["on", "off", "force_off"]},
               "worker": {"type": "string"}, "host": {"type": "string"}}})
