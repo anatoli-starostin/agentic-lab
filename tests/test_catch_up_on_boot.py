@@ -146,3 +146,23 @@ def test_an_older_worker_is_held_as_for_a_stop():
             return {"tasks": {}}
     assert asyncio.run(P.hold_for_update(Old(), "worker-a", 600)) == {"tasks": {}}
     assert calls[-1] == ("hold_for_stop", {"seconds": 600})
+
+
+def test_a_host_counts_as_updating_until_its_deploy_is_seen_through(tmp_path):
+    """#134: 'ready' waits for the whole catch-up, not just for on_boot to start it."""
+    cu = CU.CatchUp(str(tmp_path / "cu.json"))
+
+    class Task:
+        def __init__(self, done):
+            self._done = done
+
+        def done(self):
+            return self._done
+    assert not CU.updating(cu, "gpu-a")
+    assert CU.updating(cu, "gpu-a", Task(False))            # on_boot still at it
+    assert not CU.updating(cu, "gpu-a", Task(True))
+    cu.awaiting["gpu-a"] = "abc"                             # deploy started, not seen yet
+    assert CU.updating(cu, "gpu-a", Task(True)) and not CU.updating(cu, "gpu-b")
+    cu.awaiting.clear()
+    cu.running = {"hosts": ["gpu-a"], "log": "x"}            # step()'s own catch-up
+    assert CU.updating(cu, "gpu-a") and not CU.updating(cu, "gpu-b")

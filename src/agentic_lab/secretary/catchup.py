@@ -296,6 +296,17 @@ def missed(cu, state, sec_host, host, repo, keys=None):
         ap.get("config_commit") == want[0] and keys_differ(ap, host, keys))
 
 
+def updating(cu, host, booting=None):
+    """Is `host` still being caught up (its workers holding new tasks off)? While on_boot
+    works towards a deploy (`booting`: its task), and once one is started, until step()
+    sees the host run the commit (`awaiting`) or while step()'s own deploy covers it."""
+    if booting is not None and not booting.done():
+        return True
+    if host in (cu.awaiting or {}):
+        return True
+    return bool(cu.running and host in (cu.running.get("hosts") or []))
+
+
 async def on_boot(cu, lab, host, hold, release, start, commit=None, now=None,
                   sleep=asyncio.sleep, clock=None):
     """`host` was just powered on and missed() a deploy: catch it up before it takes work.
