@@ -76,7 +76,7 @@ def test_the_owner_powers_their_machine_on_and_off(monkeypatch):
     lab, sec, done = setup(monkeypatch)
     lab.agents["mgr-bob"] = {"role": "manager", "human": "bob", "host": "gpu-b"}
     assert P.owner(lab, "gpu-b") == "bob"                         # two agents, still bob's
-    assert power(sec, "gpu-b", "on", "bob") == "gpu-b: powering on; it takes a minute or two"
+    assert power(sec, "gpu-b", "on", "bob") == "gpu-b: powering on, ready in about 2 min"
     assert power(sec, "gpu-b", "off", "bob").startswith("gpu-b: powering off")
     assert done == [("on", "gpu-b"), ("off", "gpu-b")]
 
