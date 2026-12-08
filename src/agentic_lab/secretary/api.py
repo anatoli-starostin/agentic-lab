@@ -1,0 +1,109 @@
+"""The secretary's API for managers (#132): a manager asks it, for the member it's talking
+with, to power on that member's machines and to claim or give back shared VMs: the same
+things the member could ask the secretary in Slack, without switching to it.
+
+    POST /v1/power        {"member", "host" | "worker", "action": "on"}
+    POST /v1/shared_vms   {"member", "action": "claim" | "release" | "status",
+                           "count"?, "pool"?, "host"?}
+
+Served on the tailnet, on its own port (API_PORT), apart from the web UI. Every call
+carries the manager's bearer token (`api:<manager>`, apply.py), and the token, not what
+the call says, decides which manager is asking. The member is the one the manager is
+talking with (its code decides that from the Slack event, never its LLM); the secretary
+accepts only a member the manager serves: its own member, or any member for a manager with
+`access: shared`. What the member may do is then decided as for a Slack request: their own
+machines only (_power_refused), shared VMs for themselves only, no force.
+"""
+import hmac
+import logging
+
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+API_PORT = 8775
+
+log = logging.getLogger("agentic_lab.secretary")
+
+
+def serves(lab, manager, member):
+    """May `manager` act for `member`: its own member, or anyone for a shared manager."""
+    a = lab.agents.get(manager) or {}
+    if a.get("role") != "manager" or member not in lab.humans:
+        return False
+    return a.get("access", "dedicated") == "shared" or a.get("human") == member
+
+
+def host_of(lab, body):
+    """The machine a call names: `host`, or the host of `worker`."""
+    host = body.get("host")
+    if not host and body.get("worker"):
+        host = (lab.agents.get(body["worker"]) or {}).get("host")
+    return host if host in lab.hosts else None
+
+
+def app(sec, tokens):
+    """`sec`: the Secretary; `tokens`: {manager: token}."""
+    lab = sec.lab
+
+    def caller(request):
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            return None
+        for m, t in tokens.items():
+            if t and hmac.compare_digest(t.encode(), token.encode()):
+                return m
+        return None
+
+    async def checked(request):
+        m = caller(request)
+        if m is None or (lab.agents.get(m) or {}).get("role") != "manager":
+            return None, None, JSONResponse({"error": "unknown token"}, status_code=401)
+        try:
+            body = await request.json()
+            assert isinstance(body, dict)
+        except Exception:
+            return None, None, JSONResponse({"error": "a JSON object, please"}, status_code=400)
+        member = body.get("member")
+        if not serves(lab, m, member):
+            return None, None, JSONResponse(
+                {"error": f"{lab.display_name(m)} doesn't act for {member!r}"}, status_code=403)
+        return m, body, None
+
+    async def power(request):
+        m, body, bad = await checked(request)
+        if bad:
+            return bad
+        if body.get("action", "on") != "on":
+            return JSONResponse({"error": "managers may only power machines on; they stop "
+                                          "by themselves once idle"}, status_code=400)
+        host = host_of(lab, body)
+        if host is None:
+            return JSONResponse({"error": "name a machine (host) or a worker on it"},
+                                status_code=400)
+        name = sec._name(body["member"])
+        log.info("%s asks to power on %s for %s", m, host, body["member"])
+        text = await sec.power(host, "on", f"{name}'s request, through {lab.display_name(m)}",
+                               asked_by=body["member"])
+        return JSONResponse({"text": text})
+
+    async def shared_vms(request):
+        m, body, bad = await checked(request)
+        if bad:
+            return bad
+        action = body.get("action", "status")
+        if action not in ("claim", "release", "status"):
+            return JSONResponse({"error": "action must be claim, release or status"},
+                                status_code=400)
+        try:
+            count = int(body.get("count") or 1)
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "count must be a number"}, status_code=400)
+        log.info("%s asks shared_vms %s for %s", m, action, body["member"])
+        text = await sec.shared_vms(action, body["member"], count=count, pool=body.get("pool"),
+                                    host=body.get("host"), force=False,
+                                    asked_by=body["member"])
+        return JSONResponse({"text": text})
+
+    return Starlette(routes=[Route("/v1/power", power, methods=["POST"]),
+                             Route("/v1/shared_vms", shared_vms, methods=["POST"])])

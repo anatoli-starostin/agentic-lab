@@ -436,7 +436,7 @@ def test_a_manager_keeps_what_the_secretary_says_and_shows_it():
     m = Manager.__new__(Manager)
     m.lab, m.pool = lab, pool
     text = m.shared_vms("alice")
-    assert "1 of 2 free" in text and "asks the secretary" in text
+    assert "1 of 2 free" in text and "shared_vms claim" in text
     m.pool = {}
     assert "hasn't said yet" in m.shared_vms("alice")
 

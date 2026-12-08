@@ -163,7 +163,7 @@ async def _unreachable(state, post, mention, t):
     since = dt.datetime.fromtimestamp(t.unreachable_since, dt.timezone.utc)
     await post(conv, f"⚠️ _{t.worker}_ can't be reached since {since:%H:%M} UTC (is its "
                      f"machine stopped?). Task {t.task_id} is on hold there, not lost: "
-                     f"{mention(t.requester)}, ask the secretary to power it on if it's off. "
+                     f"{mention(t.requester)}, if it's off, ask me (or the secretary) to power it on. "
                      "I'll say when it's back.")
     t.unreachable_noted = True
     state.save()

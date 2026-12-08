@@ -28,7 +28,8 @@ from .registry import load as load_lab
 
 PRIVATE = "/etc/agentic-lab/private"
 INTAKE = "/home/lab-secretary/.local/state/agentic-lab/secrets"
-PORTS = {"worker": 8770, "intake": 8771, "broker": 8772, "secretary": 8774}
+PORTS = {"worker": 8770, "intake": 8771, "broker": 8772, "secretary": 8774,
+         "secretary_api": 8775}
 UNREACHABLE = 255           # run_bundle: the host didn't answer (e.g. a stopped VM)
 SSH_FAILED = 254            # run_bundle: it answered, but ssh failed (host key, login...)
 BUSY = 75                   # a catch-up's host: tasks are active there, not now (#61)
@@ -76,7 +77,8 @@ def find_source():
 # ── the lab's own tokens ─────────────────────────────────────────────────────
 
 class Tokens:
-    """Generated tokens, kept root-only. Keys: `mgr:<manager>:<worker>`, `broker:<agent>`."""
+    """Generated tokens, kept root-only. Keys: `mgr:<manager>:<worker>`, `broker:<agent>`,
+    `mon:<agent>` (the secretary's), `api:<manager>` (a manager asking the secretary)."""
 
     def __init__(self, root=PRIVATE):
         self.path = os.path.join(root, "tokens.yaml")
@@ -191,6 +193,9 @@ def host_plan(lab, host, tokens, intake=intake_secret, member_env=intake_member_
                    f"{aid}'s Slack app tokens (lab secret request service:{aid} slack-app)")
             files[f"/home/{user}/.config/agentic-lab/monitor-token"] = (
                 user, "600", tokens.get(f"mon:{aid}") + "\n")
+            files[f"/home/{user}/.config/agentic-lab/secretary.yaml"] = (user, "600", yaml.safe_dump(
+                {"url": f"http://{lab.address(secretary)[0]}:{PORTS['secretary_api']}",
+                 "token": tokens.get(f"api:{aid}")}))      # asking the secretary (#132)
             _, port = lab.address(aid)
             envs[f"/etc/agentic-lab/manager-{aid}.env"] = f"LAB_BIND=@TAILNET_IP@\nLAB_PORT={port}\n"
             units.append(("lab-manager@.service", f"lab-manager@{aid}"))
@@ -210,6 +215,9 @@ def host_plan(lab, host, tokens, intake=intake_secret, member_env=intake_member_
         workers_all = [w for w, wa in lab.agents.items() if wa.get("role") in ("worker", "manager")]
         files[f"/home/{sec_user}/.config/agentic-lab/monitor.yaml"] = (sec_user, "600", yaml.safe_dump(
             {w: tokens.get(f"mon:{w}") for w in workers_all}))
+        files[f"/home/{sec_user}/.config/agentic-lab/manager-api.yaml"] = (sec_user, "600", yaml.safe_dump(
+            {m: tokens.get(f"api:{m}") for m, ma in lab.agents.items()
+             if ma.get("role") == "manager"}))
         files[f"/home/{sec_user}/.config/agentic-lab/broker.yaml"] = (sec_user, "600", yaml.safe_dump(
             {"url": broker_url, "token": tokens.get(f"broker:{secretary}")}))
         slack = intake(f"service:{secretary}", "slack-app")
