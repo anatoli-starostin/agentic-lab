@@ -203,7 +203,7 @@ def test_a_worker_on_a_shared_vm_takes_tasks_only_with_the_lease(tmp_path):
     async def scenario(url):
         err, msg = await _call(url, TOK_A, "submit_task", {"instruction": "a",
                                                           "requester": "alice"})
-        assert err and "shared VM (pool-1)" in msg and "asks the secretary" in msg
+        assert err and "shared VM (pool-1)" in msg and "shared_vms with action claim" in msg
         err, msg = await _call(url, TOK_A, "pool_lease", {"active": True})
         assert err and "only the secretary" in msg
         err, h = await _call(url, TOK_B, "pool_lease", {"active": True})

@@ -67,12 +67,12 @@ def test_a_shared_manager_acts_for_any_member(tmp_path, monkeypatch):
 def test_power_on_goes_through_the_secretarys_own_rules(tmp_path, monkeypatch):
     sec, _, _ = secretary(tmp_path, monkeypatch)
     calls = recorder(sec)
-    r = client(sec).post("/v1/power", json={"member": "bob", "worker": "pool-2-bob"},
+    r = client(sec).post("/v1/power", json={"member": "bob", "worker": "mgr-bob"},
                          headers=BOB)
-    assert r.status_code == 200 and r.json()["text"] == "pool-2: powering on"
+    assert r.status_code == 200 and r.json()["text"] == "mgr-vm-01: powering on"
     host, action, asked_by, why = calls[0]
-    # the worker's host; as if bob asked (his rights decide), saying which manager
-    assert (host, action, asked_by) == ("pool-2", "on", "bob") and "mgr-bob" in why
+    # the agent's host; as if bob asked (his rights decide), saying which manager
+    assert (host, action, asked_by) == ("mgr-vm-01", "on", "bob") and "mgr-bob" in why
 
 
 def test_the_real_rules_refuse_what_the_member_may_not(tmp_path, monkeypatch):
@@ -80,7 +80,7 @@ def test_the_real_rules_refuse_what_the_member_may_not(tmp_path, monkeypatch):
     sec.admins = lambda: "Alice"
     r = client(sec).post("/v1/power", json={"member": "bob", "host": "pool-1"}, headers=BOB)
     # a shared VM is powered on by claiming it, never directly
-    assert "shared_vms claim" in r.json()["text"] and done == []
+    assert "shared_vms with action claim" in r.json()["text"] and done == []
 
 
 def test_what_a_power_call_must_name(tmp_path, monkeypatch):
@@ -239,3 +239,16 @@ def test_lab_check_keeps_the_api_port_for_the_secretary():
     mgr = next(a for a, x in lab.agents.items() if x.get("role") == "manager")
     lab.agents[mgr]["host"], lab.agents[mgr]["port"] = sec_host, API.API_PORT
     assert any("managers' API" in str(i) for i in registry.check(lab) if i.level == "error")
+
+
+def test_an_admins_manager_still_claims_a_shared_vm(tmp_path, monkeypatch):
+    sec, done, _ = secretary(tmp_path, monkeypatch)
+    sec.lab.agents["mgr-bob"]["human"] = "alice"            # alice is an admin
+    calls = recorder(sec)
+    r = client(sec).post("/v1/power", json={"member": "alice", "host": "pool-1"},
+                         headers=BOB)
+    assert "Use shared_vms with action claim" in r.json()["text"] and calls == []
+    # powering one off (giving it back) still goes through
+    r = client(sec).post("/v1/power", json={"member": "alice", "host": "pool-1",
+                                            "action": "off"}, headers=BOB)
+    assert calls and calls[0][1] == "off"
