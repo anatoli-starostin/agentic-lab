@@ -18,7 +18,7 @@ from .workers import WorkerError
 TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_result",
               "cancel_task", "pending_approvals", "add_approval_note", "post_file",
               "post_worker_file", "send_file_to_worker",
-              "read_channel", "shared_vms", "power_on")
+              "read_channel", "shared_vms", "power")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
 log = logging.getLogger("agentic_lab.manager")
@@ -61,7 +61,7 @@ class BrokerClient:
 
 class SecretaryClient:
     """Asking the secretary for the member this conversation is with (secretary/api.py):
-    power on their machines, claim or give back shared VMs. The secretary decides what the
+    power their machines on or off, claim or give back shared VMs. The secretary decides what the
     member may do, as if they had asked it in Slack."""
 
     TIMEOUT_S = 300         # a power-on waits for the cloud (about 35 s a VM, #134)
@@ -91,8 +91,8 @@ class SecretaryClient:
             raise WorkerError(f"secretary: {d.get('error') or r.status_code}")
         return d.get("text", "")
 
-    async def power_on(self, member, host=None, worker=None):
-        return await self._post("/v1/power", {"member": member, "action": "on",
+    async def power(self, member, action, host=None, worker=None):
+        return await self._post("/v1/power", {"member": member, "action": action,
                                               "host": host, "worker": worker})
 
     async def shared_vms(self, member, action, count=None, pool=None, host=None):
@@ -197,21 +197,25 @@ def build(ctx):
         except WorkerError as e:
             return _err(e)
 
-    @tool("power_on", "Ask the secretary to power on one of the member's own machines (a "
-          "stopped worker's: name the worker or its host). It stops by itself once idle. "
-          "Only for the member you're talking with, when they ask for it or for the work "
-          "they asked for. Shared VMs: use shared_vms claim instead.",
+    @tool("power", "Ask the secretary to power one of the member's own machines on or off "
+          "(name the worker or its host). action `on` (default): it stops by itself once "
+          "idle. `off`: refused while it's busy, saying with what; `force_off` stops it "
+          "anyway, losing that: only after the member has confirmed it. Only for the member "
+          "you're talking with, when they ask for it or for the work they asked for. Shared "
+          "VMs: shared_vms claim gets one; off (or shared_vms release) gives it back.",
           {"type": "object", "properties": {
+              "action": {"type": "string", "enum": ["on", "off", "force_off"]},
               "worker": {"type": "string"}, "host": {"type": "string"}}})
-    async def power_on(args):
+    async def power(args):
         refused = _secretary_refused(ctx)
         if refused:
             return _err(refused)
         if not (args.get("worker") or args.get("host")):
-            return _err("name the worker (or its host) to power on")
+            return _err("name the worker (or its host)")
         try:
-            return _text(await ctx.secretary.power_on(
-                ctx.requester, host=args.get("host"), worker=args.get("worker")))
+            return _text(await ctx.secretary.power(
+                ctx.requester, args.get("action") or "on", host=args.get("host"),
+                worker=args.get("worker")))
         except WorkerError as e:
             return _err(e)
 
@@ -408,4 +412,4 @@ def build(ctx):
     return create_sdk_mcp_server("lab", tools=[
         list_workers, submit_task, my_tasks, task_status, task_result, cancel_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
-        send_file_to_worker, read_channel, shared_vms, power_on])
+        send_file_to_worker, read_channel, shared_vms, power])

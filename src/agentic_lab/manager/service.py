@@ -153,7 +153,7 @@ class Manager:
                 if e.no_answer:
                     return shared(w, {"worker": w, "up": False,
                                       "error": f"no answer within {CHECK_CONNECT_S} s: its "
-                                               "machine is most likely stopped (power_on "
+                                               "machine is most likely stopped (power "
                                                "starts it, if the member wants)"})
                 return shared(w, {"worker": w, "up": False, "error": str(e)})
         return list(await asyncio.gather(*(one(w) for w in self.workers.known())))

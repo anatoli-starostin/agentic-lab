@@ -1,4 +1,4 @@
-"""Managers ask the secretary for their member (#132): power on the member's machines,
+"""Managers ask the secretary for their member (#132): power the member's machines on or off,
 claim or give back shared VMs, without the member switching to the secretary."""
 import asyncio
 from types import SimpleNamespace
@@ -83,14 +83,36 @@ def test_the_real_rules_refuse_what_the_member_may_not(tmp_path, monkeypatch):
     assert "shared_vms claim" in r.json()["text"] and done == []
 
 
-def test_managers_only_power_on(tmp_path, monkeypatch):
+def test_what_a_power_call_must_name(tmp_path, monkeypatch):
     sec, _, _ = secretary(tmp_path, monkeypatch)
     calls = recorder(sec)
-    for bad in ({"member": "bob", "host": "pool-1", "action": "off"},
-                {"member": "bob", "host": "pool-1", "action": "force_off"},
+    for bad in ({"member": "bob", "host": "pool-1", "action": "reboot"},
                 {"member": "bob"}, {"member": "bob", "host": "no-such-host"}):
         assert client(sec).post("/v1/power", json=bad, headers=BOB).status_code == 400
     assert calls == []
+
+
+def test_power_off_and_force_off_pass_through_as_the_members(tmp_path, monkeypatch):
+    sec, _, _ = secretary(tmp_path, monkeypatch)
+    calls = recorder(sec)
+    for action in ("off", "force_off"):
+        r = client(sec).post("/v1/power", json={"member": "bob", "host": "pool-1",
+                                                "action": action}, headers=BOB)
+        assert r.status_code == 200
+    assert [(h, a, who) for h, a, who, _ in calls] == [("pool-1", "off", "bob"),
+                                                         ("pool-1", "force_off", "bob")]
+
+
+def test_the_real_rules_decide_who_powers_off(tmp_path, monkeypatch):
+    sec, done, _ = secretary(tmp_path, monkeypatch, power={"pool-1": "RUNNING",
+                                                           "pool-2": "STOPPED",
+                                                           "pool-3": "STOPPED"})
+    sec.admins = lambda: "Alice"
+    sec.pool.claim(sec.lab, "alice", 1, power={"pool-1": "RUNNING"})
+    r = client(sec).post("/v1/power", json={"member": "bob", "host": "pool-1",
+                                            "action": "off"}, headers=BOB)
+    # alice's shared VM now: bob's manager can't stop it
+    assert "only its holder or an admin" in r.json()["text"] and done == []
 
 
 def test_a_claim_through_the_manager_is_the_members_own(tmp_path, monkeypatch):
@@ -125,8 +147,8 @@ class FakeSecretary:
     def __init__(self, fail=None):
         self.calls, self.fail = [], fail
 
-    async def power_on(self, member, host=None, worker=None):
-        self.calls.append(("power_on", member, host, worker))
+    async def power(self, member, action, host=None, worker=None):
+        self.calls.append(("power", member, action, host, worker))
         if self.fail:
             raise WorkerError(self.fail)
         return "powering on"
@@ -160,8 +182,11 @@ def run(handler, args):
 def test_the_manager_asks_for_the_member_it_talks_with():
     s = FakeSecretary()
     t = tools_for(s)
-    r = run(t["power_on"], {"worker": "ds-h100-bob"})
-    assert not r.get("is_error") and s.calls == [("power_on", "bob", None, "ds-h100-bob")]
+    r = run(t["power"], {"worker": "ds-h100-bob"})
+    assert not r.get("is_error") and s.calls == [("power", "bob", "on", None, "ds-h100-bob")]
+    run(t["power"], {"worker": "ds-h100-bob", "action": "off"})
+    assert s.calls[-1] == ("power", "bob", "off", None, "ds-h100-bob")
+    s.calls.pop()
     r = run(t["shared_vms"], {"action": "claim", "count": 1})
     assert "Gave Bob" in r["content"][0]["text"]
     assert s.calls[-1] == ("shared_vms", "bob", "claim", 1)
@@ -173,14 +198,14 @@ def test_the_manager_asks_for_the_member_it_talks_with():
 def test_no_asking_for_a_guest_or_without_a_secretary():
     s = FakeSecretary()
     for t in (tools_for(s, guest=True), tools_for(None)):
-        assert run(t["power_on"], {"worker": "w"}).get("is_error")
+        assert run(t["power"], {"worker": "w"}).get("is_error")
         assert run(t["shared_vms"], {"action": "claim"}).get("is_error")
     assert s.calls == []
 
 
 def test_a_refusal_reaches_the_manager_as_an_error():
     t = tools_for(FakeSecretary(fail="secretary: mgr-bob doesn't act for 'alice'"))
-    r = run(t["power_on"], {"host": "x"})
+    r = run(t["power"], {"host": "x"})
     assert r.get("is_error") and "doesn't act for" in r["content"][0]["text"]
 
 

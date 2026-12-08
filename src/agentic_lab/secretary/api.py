@@ -1,8 +1,8 @@
 """The secretary's API for managers (#132): a manager asks it, for the member it's talking
-with, to power on that member's machines and to claim or give back shared VMs: the same
+with, to power that member's machines on or off and to claim or give back shared VMs: the same
 things the member could ask the secretary in Slack, without switching to it.
 
-    POST /v1/power        {"member", "host" | "worker", "action": "on"}
+    POST /v1/power        {"member", "host" | "worker", "action": "on" | "off" | "force_off"}
     POST /v1/shared_vms   {"member", "action": "claim" | "release" | "status",
                            "count"?, "pool"?, "host"?}
 
@@ -12,7 +12,9 @@ the call says, decides which manager is asking. The member is the one the manage
 talking with (its code decides that from the Slack event, never its LLM); the secretary
 accepts only a member the manager serves: its own member, or any member for a manager with
 `access: shared`. What the member may do is then decided as for a Slack request: their own
-machines only (_power_refused), shared VMs for themselves only, no force.
+machines only (_power_refused), shared VMs for themselves only; a busy machine is
+powered off only with `force_off`, which the manager sends once the member has confirmed
+losing what the secretary named (as in Slack); a shared VM's release is never forced.
 """
 import hmac
 import logging
@@ -74,16 +76,18 @@ def app(sec, tokens):
         m, body, bad = await checked(request)
         if bad:
             return bad
-        if body.get("action", "on") != "on":
-            return JSONResponse({"error": "managers may only power machines on; they stop "
-                                          "by themselves once idle"}, status_code=400)
+        action = body.get("action", "on")
+        if action not in ("on", "off", "force_off"):
+            return JSONResponse({"error": "action must be on, off or force_off"},
+                                status_code=400)
         host = host_of(lab, body)
         if host is None:
             return JSONResponse({"error": "name a machine (host) or a worker on it"},
                                 status_code=400)
         name = sec._name(body["member"])
-        log.info("%s asks to power on %s for %s", m, host, body["member"])
-        text = await sec.power(host, "on", f"{name}'s request, through {lab.display_name(m)}",
+        log.info("%s asks to power %s %s for %s", m, action, host, body["member"])
+        text = await sec.power(host, action,
+                               f"{name}'s request, through {lab.display_name(m)}",
                                asked_by=body["member"])
         return JSONResponse({"text": text})
 

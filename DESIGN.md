@@ -235,8 +235,8 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   session (only they are in it).
 - **Turns requests into worker tasks**, follows them and reports back (progress, plots,
   summaries) in the conversation that asked.
-- **Asks the secretary for its member** (#132), so they needn't switch to it: `power_on`
-  (one of the member's own stopped machines, named by worker or host) and `shared_vms`
+- **Asks the secretary for its member** (#132), so they needn't switch to it: `power`
+  (on or off: one of the member's own machines, named by worker or host) and `shared_vms`
   `claim` / `release` (§4.6; `status` stays the table the secretary pushes). The
   secretary's API for managers (`secretary/api.py`, tailnet port **8775**, apart from the web
   UI) takes the manager's own token (`api:<manager>`, written by `lab apply` to the
@@ -244,8 +244,10 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   manager asks; the member is the one its conversation is with (code, from the Slack event,
   never the LLM), accepted only if the manager serves them (its own member, anyone for
   `access: shared`; never in a guest's turn). Then the member's own rights decide, exactly
-  as in Slack (§4.1): their machines only, shared VMs by claiming, no `force`; managers
-  never power anything off (idle stops do). Each action is in the events and the
+  as in Slack (§4.1): their machines only, shared VMs by claiming (a shared VM's holder may
+  power it off: it goes back to the pool); a busy machine is powered off only with
+  `force_off`, once the member has confirmed losing what the secretary named; a release is
+  never forced. Each action is in the events and the
   announcements as the member's, "through" the manager. The tailnet policy must let
   managers reach the secretary on tcp:8775.
 - **Relays approvals**: it can show what a task waits for and add a note to the request; it
