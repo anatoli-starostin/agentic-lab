@@ -19,7 +19,8 @@ TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_re
               "cancel_task", "note_to_task", "pending_approvals", "add_approval_note",
               "post_file",
               "post_worker_file", "send_file_to_worker",
-              "read_channel", "shared_vms", "power", "model")
+              "read_channel", "shared_vms", "power", "model", "read_bible",
+              "propose_bible")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
 log = logging.getLogger("agentic_lab.manager")
@@ -58,6 +59,13 @@ class BrokerClient:
 
     async def add_context(self, rid, text):
         return await self._req("POST", f"/v1/requests/{rid}/context", json={"text": text})
+
+    async def bible(self, member):
+        return await self._req("GET", "/v1/bible", params={"member": member})
+
+    async def propose_bible(self, member, text, why=None):
+        return await self._req("POST", "/v1/bible", json={"member": member, "text": text,
+                                                          "why": why})
 
 
 class SecretaryClient:
@@ -349,6 +357,57 @@ def build(ctx):
                 else "the worker gets it after its current step")
         return _text(f"noted on {args['task_id']}: {when}")
 
+    def _bible_refused():
+        if getattr(ctx, "guest", False):
+            return "a guest's conversation: the bible is the member's own business"
+        if ctx.broker is None:
+            return "no approval broker is configured"
+        return None
+
+    @tool("read_bible", "The member's permission bible (the rules by which you may decide "
+          "their agents' approval requests without asking them), as in force now: its "
+          "version, who approved it and when, and the text. When they ask you to recite it, "
+          "give the text word for word.", {})
+    async def read_bible(args):
+        refused = _bible_refused()
+        if refused:
+            return _err(refused)
+        try:
+            b = await ctx.broker.bible(ctx.requester)
+        except WorkerError as e:
+            return _err(e)
+        if not b.get("version"):
+            return _text("No permission bible yet (version 0): the member decides every "
+                         "request themselves.")
+        return _text(f"Permission bible v{b['version']}, approved by {b.get('approved_by')} "
+                     f"at {b.get('at')}:\n\n{b.get('text')}")
+
+    @tool("propose_bible", "Propose a new version of the member's permission bible, when "
+          "they ask you to change it: `text` is the WHOLE new bible (not just the change), "
+          "`why` one line. It goes to the member in Lab Approvals with the change shown, and "
+          "takes effect only when they approve it there; until then the old one stays. "
+          "Strict format, one clause per numbered line, in order: `1. ALLOW (<scope>): "
+          "<what, exactly>`, `2. DENY: <what>`, `3. ASK: <what>`; scope: once, task, <N> h "
+          "or always; add `, tell me` to be told of its approvals at once (`ALLOW (task, tell "
+          "me): ...`); continue a clause on indented lines; `#` lines are notes. Write "
+          "exactly what they asked, no more; if what they want is unclear, ask them first.",
+          {"type": "object", "properties": {"text": {"type": "string"},
+                                            "why": {"type": "string"}},
+           "required": ["text"]})
+    async def propose_bible(args):
+        refused = _bible_refused()
+        if refused:
+            return _err(refused)
+        try:
+            r = await ctx.broker.propose_bible(ctx.requester, args.get("text") or "",
+                                               args.get("why"))
+        except WorkerError as e:
+            return _err(e)
+        b = (r.get("about") or {}).get("bible") or {}
+        return _text(f"Proposed as v{(b.get('base') or 0) + 1}: the member approves or denies "
+                     "it in Lab Approvals (it isn't in force until they approve). The change:\n"
+                     + (r.get("detail") or ""))
+
     @tool("pending_approvals", "Approval requests from your tasks that wait for a human. "
           "You can't decide them; you can add a note for the human.", {})
     async def pending_approvals(args):
@@ -478,4 +537,4 @@ def build(ctx):
         list_workers, submit_task, my_tasks, task_status, task_result, cancel_task,
         note_to_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
-        send_file_to_worker, read_channel, shared_vms, power, model])
+        send_file_to_worker, read_channel, shared_vms, power, model, read_bible, propose_bible])

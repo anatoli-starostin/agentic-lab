@@ -64,6 +64,10 @@ def _for_member(s, member):
             ap["grants"][aid] = [{"kind": g.get("kind"), "value": "(another member's)",
                                   "expires": g.get("expires"), "granted_by": g.get("granted_by")}
                                  for g in grants]
+    # permission bibles (#133): a member sees their own, admins every one
+    ap["bibles"] = {m: {h: b for h, b in d.items() if h == member}
+                    for m, d in (ap.get("bibles") or {}).items()}
+    ap["bibles"] = {m: d for m, d in ap["bibles"].items() if d}
     ap["pending"] = [r if r.get("human") == member else
                      {**{k: r.get(k) for k in ("id", "agent", "human", "expires")},
                       "detail": "(another member's request)"}

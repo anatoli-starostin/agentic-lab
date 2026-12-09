@@ -18,7 +18,8 @@ from slack_sdk.socket_mode.request import SocketModeRequest
 from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web.async_client import AsyncWebClient
 
-from .core import PENDING, TRUNCATED, Broker, BrokerError, Request, summary, visible
+from .core import (BIBLE_TOOL, PENDING, TRUNCATED, Broker, BrokerError, Request, summary,
+                   visible)
 
 log = logging.getLogger("agentic_lab.broker.slack")
 
@@ -57,8 +58,41 @@ def _escape(text):
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def bible_blocks(req: Request):
+    """The DM for a proposed new permission bible (#133): the change and the whole text, to
+    approve or deny. Nothing changes until its member approves it."""
+    b = (req.about or {}).get("bible") or {}
+    base = b.get("base") or 0
+    until = (dt.datetime.fromisoformat(req.expires).strftime("%H:%M UTC")
+             if req.expires else None)
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text":
+               f"*{req.agent}* proposes a new version of your *permission bible* "
+               f"(v{base} → v{base + 1}): the rules by which it may approve your agents' "
+               "requests without asking you."}}]
+    if (req.about or {}).get("why"):
+        blocks.append(_plain(f"Why (its words): {req.about['why']}"))
+    if req.context:
+        blocks.append(_plain(f"Note from the manager: {req.context}"))
+    blocks += [_plain("What changes (- removed, + added):"), *_literal(req.detail),
+               _plain("The new bible in full:"),
+               *_literal(b.get("text") or "(empty: no rules, you decide every request)")]
+    blocks += [
+        {"type": "actions", "block_id": "decide", "elements": [
+            {"type": "button", "style": "primary", "action_id": "once",
+             "text": {"type": "plain_text", "text": "Approve this bible"},
+             "value": f"{req.id}|once"},
+            {"type": "button", "style": "danger", "action_id": "deny",
+             "text": {"type": "plain_text", "text": "Deny"}, "value": f"{req.id}|deny"}]},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text":
+         "Nothing changes unless you approve. Reply in this thread to deny with a note"
+         + (f" · denied if not answered by {until}" if until else "")}]}]
+    return blocks
+
+
 def request_blocks(req: Request):
     """The DM for a pending request: everything it would allow, shown literally."""
+    if req.tool == BIBLE_TOOL:
+        return bible_blocks(req)
     until = (dt.datetime.fromisoformat(req.expires).strftime("%H:%M UTC")
              if req.expires else None)          # None: no timeout, it waits for you
     task = f" (task `{req.task_id}`)" if req.task_id else ""
@@ -119,6 +153,19 @@ def request_blocks(req: Request):
 def decided_blocks(req: Request):
     d = req.decision or {}
     action = d.get("action")
+    if req.tool == BIBLE_TOOL:
+        line = (f"✅ approved by {d.get('by')}: bible v{d.get('bible_version')} is in force"
+                if action == "once" else
+                "⛔ denied: the bible stays as it was" if action == "deny" else
+                "⌛ not answered in time: the bible stays as it was" if action == "timeout"
+                else f"↩️ withdrawn ({d.get('note') or 'no longer proposed'})")
+        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text":
+                   f"*{req.agent}*: a new version of your permission bible"}},
+                  *_literal(req.detail[:2500] + ("…" if len(req.detail) > 2500 else "")),
+                  _plain(line)]
+        if d.get("note") and action == "deny":
+            blocks.append(_plain(d["note"][:500]))
+        return blocks
     line = LABELS.get(action, action)
     if action in ("hour", "task") and d.get("grants"):
         line += f": {_grant_text(d['grants'])}"
@@ -161,8 +208,11 @@ class SlackChannel:
         try:
             im = await self.web.conversations_open(users=user)
             channel = im["channel"]["id"]
+            text = (f"{req.agent} proposes a new version of your permission bible"
+                    if req.tool == BIBLE_TOOL else
+                    f"{req.agent} asks for approval: {req.detail[:200]}")
             r = await self.web.chat_postMessage(channel=channel, blocks=request_blocks(req),
-                                                text=_escape(f"{req.agent} asks for approval: {req.detail[:200]}"))
+                                                text=_escape(text))
             self.broker.set_channel_ref(req.id, {"channel": channel, "ts": r["ts"]})
         except Exception:
             log.exception("could not DM %s about %s", req.human, req.id)

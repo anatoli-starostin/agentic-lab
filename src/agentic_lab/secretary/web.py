@@ -402,7 +402,23 @@ def _approvals(state):
             "</table><h2 style='margin-top:14px'>Active grants</h2><table><tr><th>Agent</th>"
             "<th>Grant</th><th>Given by</th><th></th></tr>" +
             (grants or "<tr><td class=muted colspan=4>none</td></tr>") + "</table>" +
-            _timeouts(state) + "</section>")
+            _timeouts(state) + _bibles(state) + "</section>")
+
+
+def _bibles(state):
+    """Managers' permission bibles (#133): the member's own, or every one for admins."""
+    bs = (state.get("approvals") or {}).get("bibles") or {}
+    rows = "".join(
+        f"<tr><td>{e(m)}</td><td>{e(h)}</td><td>v{e(b.get('version'))}</td>"
+        f"<td class='muted small'>approved by {e(b.get('approved_by'))} "
+        f"{e(_clock(b['at'])) if b.get('at') else ''}</td></tr>"
+        f"<tr><td colspan=4><details><summary class='small'>the rules</summary>"
+        f"<pre class='small'>{e(b.get('text') or '')}</pre></details></td></tr>"
+        for m, d in sorted(bs.items()) for h, b in sorted(d.items()))
+    if not rows:
+        return ""
+    return ("<h2 style='margin-top:14px'>Permission bibles</h2><table><tr><th>Manager</th>"
+            "<th>Member</th><th>Version</th><th></th></tr>" + rows + "</table>")
 
 
 def _grouped(grants):

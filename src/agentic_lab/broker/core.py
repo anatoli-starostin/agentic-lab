@@ -30,6 +30,9 @@ from urllib.parse import urlparse
 from ..policy import grants as G
 
 PENDING, DECIDED = "pending", "decided"
+# a manager's proposed new permission bible (#133, policy/bible.py): decided like any
+# request, by its member only (approve = "once"), and applied only then
+BIBLE_TOOL = "lab:permission_bible"
 ACTIONS = ("once", "hour", "task", "deny")
 TASK_GRANT_MAX = dt.timedelta(hours=24)      # a "this task" grant never outlives a day
 DEFAULT_TIMEOUT_S = None        # no timeout: a request waits for its human (lab.yaml: timeout_s)
@@ -451,6 +454,105 @@ class Broker:
         self._notify(req)
         return req
 
+    # permission bibles (#133): one per manager and member, versioned, changed only by the
+    # member approving a proposal of their manager's
+    def _bible_path(self, manager, member):
+        for x in (manager, member):
+            if not re.fullmatch(r"[a-z][a-z0-9_-]*", x or ""):
+                raise BrokerError(f"bad id {x!r}")
+        return os.path.join(self.root, "bibles", manager, member + ".json")
+
+    def _bible_versions(self, manager, member):
+        try:
+            with open(self._bible_path(manager, member)) as f:
+                return list(json.load(f).get("versions") or [])
+        except FileNotFoundError:
+            return []
+
+    def bible(self, manager, member):
+        """The bible in force: {version, text, approved_by, at, proposed_by, why}; version
+        0 and no text when there's none (the member decides everything)."""
+        v = self._bible_versions(manager, member)
+        return dict(v[-1]) if v else {"version": 0, "text": "", "approved_by": None,
+                                      "at": None, "proposed_by": None, "why": None}
+
+    def bibles(self):
+        """{manager: {member: the bible in force}} for every bible there is (admins' view)."""
+        out, root = {}, os.path.join(self.root, "bibles")
+        for m in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+            for name in sorted(os.listdir(os.path.join(root, m))):
+                if name.endswith(".json"):
+                    b = self.bible(m, name[:-5])
+                    if b["version"]:
+                        out.setdefault(m, {})[name[:-5]] = b
+        return out
+
+    def propose_bible(self, manager, member, text, why=None) -> Request:
+        """A manager proposes a new version of its member's bible: a request to the member
+        (the change in full), which takes effect only when they approve it."""
+        from ..policy import bible as BB
+        if (self.agents.get(manager) or {}).get("role") != "manager":
+            raise BrokerError("only a manager has a bible")
+        if member not in self.humans:
+            raise BrokerError(f"unknown human {member!r}")
+        self.check_access(manager, member)
+        try:
+            text = BB.normalize(text)
+        except BB.BibleError as e:
+            raise BrokerError(f"not a valid bible: {e}") from None
+        cur = self.bible(manager, member)
+        if text == cur["text"]:
+            raise BrokerError("that's the bible already in force: no change")
+        timeout = self.timeout_for(member)[0]
+        t = now()
+        why = (str(why or "").strip() or None)
+        req = Request(
+            id=f"r-{t.strftime('%Y%m%d%H%M%S%f')}{secrets.token_hex(3)}", agent=manager,
+            task_id=None, human=member, tool=BIBLE_TOOL, detail=BB.diff(cur["text"], text),
+            violations=[], options=[], created=_iso(t),
+            expires=_iso(t + dt.timedelta(seconds=int(timeout))) if timeout else None,
+            manager=manager, requester_confirmed=True,
+            about={"what": "change your permission bible", "why": why and why[:500],
+                   "bible": {"base": cur["version"], "text": text}})
+        with self._lock:
+            replaced = self._close_bible_proposals(manager, member, "replaced by a newer "
+                                                   "proposal")
+            self._save(req)
+        for r in replaced:
+            self._notify(r)
+        self._notify(req)
+        return req
+
+    def _close_bible_proposals(self, manager, member, why, keep=None):
+        """Withdraw the pending bible proposals for this manager and member (but `keep`)."""
+        out = []
+        for r in self.pending(member):
+            if r.tool == BIBLE_TOOL and r.agent == manager and r.id != keep:
+                r.state = DECIDED
+                r.decision = {"action": "withdrawn", "by": None, "at": _iso(now()),
+                              "note": why}
+                self._save(r)
+                out.append(r)
+        return out
+
+    def _apply_bible(self, req):
+        """The member approved `req`: its text becomes the next version (if the bible is
+        still the one it was proposed against). Returns the new version number."""
+        b = (req.about or {}).get("bible") or {}
+        cur = self.bible(req.agent, req.human)
+        if b.get("base") != cur["version"]:
+            raise BrokerError("the bible changed since this was proposed, so it can't be "
+                              "approved: ask your manager for a new proposal")
+        v = cur["version"] + 1
+        versions = self._bible_versions(req.agent, req.human) + [{
+            "version": v, "text": b.get("text") or "", "approved_by": req.human,
+            "at": _iso(now()), "proposed_by": req.agent, "why": (req.about or {}).get("why"),
+            "request": req.id}]
+        path = self._bible_path(req.agent, req.human)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        self._write(path, {"versions": versions})
+        return v
+
     def decide(self, rid, action, by_slack_user, note=None) -> Request:
         """Record a human's decision. `by_slack_user` must be the request's human: the
         channel passes the verified identity of whoever clicked or replied."""
@@ -468,6 +570,8 @@ class Broker:
             expected = self.humans.get(req.human, {}).get("slack_user")
             if not expected or by_slack_user != expected:
                 raise BrokerError("only the person asked can decide this request")
+            if req.tool == BIBLE_TOOL and action not in ("once", "deny"):
+                raise BrokerError("a bible change is approved or denied")
             if action in ("hour", "task") and not req.options:
                 raise BrokerError("nothing to grant for this request")
             if action != "deny" and TRUNCATED in req.detail:
@@ -481,8 +585,15 @@ class Broker:
                            "request": req.id} for o in req.options]
                 self._add_grants(req.agent, grants)
                 decision["grants"] = grants
+            closed = []
+            if req.tool == BIBLE_TOOL and action == "once":
+                decision["bible_version"] = self._apply_bible(req)
+                closed = self._close_bible_proposals(req.agent, req.human,
+                                                     "the bible changed", keep=req.id)
             req.state, req.decision = DECIDED, decision
             self._save(req)
+        for r in closed:
+            self._notify(r)
         self._notify(req)
         return req
 

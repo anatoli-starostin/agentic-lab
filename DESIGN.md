@@ -526,6 +526,25 @@ agent's service ◄── decision ─── broker (its own token, over the tai
   manager's turn is cut off), the request is **withdrawn**, so nobody is asked any more.
 - Grants are created only by the broker, after a verified human answer.
 
+**Permission bibles** (#133, `policy/bible.py`): each manager has, per member, a bible: the
+exact rules by which it may decide that member's requests itself. Strict text, numbered
+clauses in order: `ALLOW (<scope>): ...` (scope `once`, `task`, `<N> h` or `always`, the
+most an approval under it may give; `, tell me`: told at once), `DENY: ...`, `ASK: ...`
+(the member decides, whatever else applies); indented continuations, `#` notes. Empty: the
+member decides everything.
+- The broker keeps every version (`bibles/<manager>/<member>.json`: text, who approved it,
+  when, who proposed it and why).
+- Only the member changes it: their manager drafts the whole new text (`propose_bible`) and
+  the broker files it as a request to them; Lab Approvals shows the change and the full text,
+  with Approve / Deny only. Nobody else can approve it (not the manager, another member, an
+  admin), a timeout or a denial leaves it as it was, a newer proposal withdraws an older
+  pending one, and one made against an older version can't be applied.
+- The member asks their manager to recite it (`read_bible`, word for word); the dashboard
+  shows a member their own and admins every one.
+- Deciding requests by it (an isolated judge on the manager, quoted clauses checked in
+  code, limits no bible lifts, the hourly Lab Approvals summary) is the second part: until
+  then a bible is kept, not applied.
+
 ### 6.4 Secrets
 
 - **Agents can't read their lab secrets.** Each agent's service keeps them in
@@ -923,6 +942,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-11-30 | **A pool's workers are described once** (`pools:`), made for each of its hosts when lab.yaml is read: 100 shared VMs are 100 lines, not thousands. |
 | 2026-12-08 | **Members choose their agents' model from Slack** (#135): an override the secretary keeps and pushes (lab.yaml stays the default), from the next task or turn, never mid-session; allowed models listed in lab.yaml. |
 | 2026-12-09 | **A manager can steer a running task** (`note_to_task`, #123): a note on the task, delivered after the worker's current step, rather than cancel-and-resubmit or a follow-up task. |
+| 2026-12-09 | **Permission bibles** (#133): a manager decides its member's requests by the member's own exact rules, which only the member changes (approving its manager's proposal in Lab Approvals); first part: the bible itself, kept and versioned, not yet applied. |
 
 ## 14. Open questions
 
