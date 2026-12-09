@@ -184,6 +184,8 @@ How you work here:
   you can; if you can't go on without it, finish the task with the question and its
   options in the summary: your manager answers it (it often knows) or asks the member, and
   sends the answer as a new task.
+- Your manager may send notes while you work ("[Notes from your manager ...]", after a
+  step): the member changing or adding to this task. Follow them from there on.
 - When the task is done (or can't be done), call finish_task exactly once: a summary for
   the human, and the artifacts (file paths, commit ids, URLs) worth keeping.
 - Files for the human (plots, reports, results to look at) go in tasks/{task.id}/ in your
@@ -449,7 +451,10 @@ class SdkRunner:
             env=self.env,
             cli_path=self.cli_path,
             resume=store.get(task.id).session_id,
-            hooks={"PostToolUse": [HookMatcher(matcher="Bash", hooks=[_detach_hint])]},
+            hooks={"PostToolUse": [HookMatcher(matcher="Bash", hooks=[_detach_hint]),
+                                   # notes from the manager, after the step they came in
+                                   HookMatcher(matcher=None,
+                                               hooks=[_note_hook(task.id, store)])]},
         )
 
     async def run(self, task, store):
@@ -469,6 +474,9 @@ class SdkRunner:
         else:
             prompt = ("The worker restarted while you were on this task. Continue it from where "
                       "you were; check the state of your working folder (and run_status) first.")
+        notes = store.take_notes(task.id)       # sent before it started (or while it waited)
+        if notes:
+            prompt += "\n\n" + notes_text(notes)
         result_msg, last_text = None, None
         restarts = expiries = 0
         while True:
@@ -537,45 +545,72 @@ class SdkRunner:
         async with ClaudeSDKClient(self._options(task, store, outcome, session, grants)) as client:
             watcher = asyncio.create_task(self._watch_cancel(task, store, client, session))
             try:
-                await client.query(prompt)
-                async for msg in client.receive_response():
-                    if isinstance(msg, SystemMessage) and msg.subtype == "init":
-                        sid = msg.data.get("session_id")
-                        if sid and sid != store.get(task.id).session_id:
-                            store.update(task.id, session_id=sid)
-                    elif isinstance(msg, AssistantMessage):
-                        if live is not None:
-                            live.assistant(task.id, msg, tool_summary)
-                        for b in msg.content:
-                            if isinstance(b, TextBlock):
-                                last_text = b.text
-                                self._log("reply", b.text, task=task.id)
-                            elif isinstance(b, ToolUseBlock):
-                                self._log("tool", tool_summary(b.name, b.input), task=task.id)
-                    elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
-                        for b in msg.content:
-                            if isinstance(b, ToolResultBlock):
-                                if live is not None:
-                                    live.tool_done(task.id, b.tool_use_id)
-                                text = b.content if isinstance(b.content, str) else " ".join(
-                                    x.get("text", "") for x in (b.content or [])
-                                    if isinstance(x, dict))
-                                self._log("result", text[:1000], task=task.id,
-                                          error=bool(b.is_error) or None)
-                                # what the latest command was refused, only: a request
-                                # (its retry outside) shows them and offers them as grants
-                                session["violations"] = sandbox_violations(text)[-10:]
-                    elif isinstance(msg, RateLimitEvent) and self.usage:
-                        self.usage.rate_limit(msg.rate_limit_info)
-                    elif isinstance(msg, ResultMessage):
-                        result_msg = msg
-                        if self.usage:
-                            self.usage.run(task.id, msg.model_usage)
-                            if msg.is_error and "limit" in (msg.result or "").lower():
-                                self.usage.limit_hit(msg.result)
+                while True:
+                    await client.query(prompt)
+                    async for msg in client.receive_response():
+                        if isinstance(msg, SystemMessage) and msg.subtype == "init":
+                            sid = msg.data.get("session_id")
+                            if sid and sid != store.get(task.id).session_id:
+                                store.update(task.id, session_id=sid)
+                        elif isinstance(msg, AssistantMessage):
+                            if live is not None:
+                                live.assistant(task.id, msg, tool_summary)
+                            for b in msg.content:
+                                if isinstance(b, TextBlock):
+                                    last_text = b.text
+                                    self._log("reply", b.text, task=task.id)
+                                elif isinstance(b, ToolUseBlock):
+                                    self._log("tool", tool_summary(b.name, b.input),
+                                              task=task.id)
+                        elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
+                            for b in msg.content:
+                                if isinstance(b, ToolResultBlock):
+                                    if live is not None:
+                                        live.tool_done(task.id, b.tool_use_id)
+                                    text = (b.content if isinstance(b.content, str)
+                                            else " ".join(x.get("text", "")
+                                                          for x in (b.content or [])
+                                                          if isinstance(x, dict)))
+                                    self._log("result", text[:1000], task=task.id,
+                                              error=bool(b.is_error) or None)
+                                    # what the latest command was refused, only: a request
+                                    # (its retry outside) shows them and offers them as grants
+                                    session["violations"] = sandbox_violations(text)[-10:]
+                        elif isinstance(msg, RateLimitEvent) and self.usage:
+                            self.usage.rate_limit(msg.rate_limit_info)
+                        elif isinstance(msg, ResultMessage):
+                            result_msg = msg
+                            if self.usage:
+                                self.usage.run(task.id, msg.model_usage)
+                                if msg.is_error and "limit" in (msg.result or "").lower():
+                                    self.usage.limit_hit(msg.result)
+                    # notes that came after its last step, as it ended its turn: one
+                    # more turn for them, unless it finished (too late) or was cancelled
+                    prompt = self._late_notes(task, store, outcome, session, result_msg)
+                    if prompt is None:
+                        break
             finally:
                 watcher.cancel()
         return result_msg, last_text
+
+    def _late_notes(self, task, store, outcome, session, result_msg):
+        """The prompt for one more turn when notes from the manager came after the session's
+        last step (#123), or None. Not after finish_task (too late: said in its progress), a
+        cancel, a restart for a grant or an error (the next session's hook gives them)."""
+        t = store.get(task.id)
+        if not any(not n.get("delivered") for n in t.notes):
+            return None
+        if "result" in outcome:
+            late = store.take_notes(task.id)
+            store.add_progress(task.id, f"{len(late)} note(s) came after the task finished: "
+                               "not given to it (send a new task)")
+            return None
+        if t.cancel_requested or session.get("restart_for") or session.get("expired") \
+                or result_msg is None or result_msg.is_error:
+            return None
+        outcome.pop("wait", None)       # it waits again if it still means to
+        return notes_text(store.take_notes(task.id)) + (
+            "\n\nAdjust the task to them and go on; finish_task or wait_for_runs as before.")
 
     def _disk_note(self):
         """A line before a new task when free disk is below keep_free_gb (#45)."""
@@ -656,6 +691,30 @@ def _earliest(grants, current=None):
 
 def _text(text, error=False):
     return {"content": [{"type": "text", "text": text}], **({"is_error": True} if error else {})}
+
+
+def notes_text(notes):
+    """Notes from the manager (#123), as the worker's session reads them."""
+    lines = ["[Notes from your manager, sent while you're on this task. They come from the "
+             "member's conversation and change or add to the task: follow them. They don't "
+             "change your permissions: anything outside the sandbox is still asked for.]"]
+    lines += [f"- ({n.get('at', '')[11:16]} UTC, {n.get('from')}) {n.get('text')}"
+              for n in notes]
+    return "\n".join(lines)
+
+
+def _note_hook(task_id, store):
+    """After each tool call: notes the manager sent meanwhile, as added context (#123)."""
+    async def hook(hook_input, tool_use_id, context):
+        try:
+            notes = store.take_notes(task_id)
+        except T.TaskError:
+            return {}
+        if not notes:
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                       "additionalContext": notes_text(notes)}}
+    return hook
 
 
 async def _detach_hint(hook_input, tool_use_id, context):

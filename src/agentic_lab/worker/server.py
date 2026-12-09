@@ -242,6 +242,19 @@ def build_mcp(agent_id, store: T.TaskStore, access: Access, guardrails, health=N
             stop_runs(runs, task_id)
         return t.view(with_progress=False)
 
+    @mcp.tool(description="A note for a task not finished yet (#123): the member changing or "
+              "adding to it (\"also log X\", \"stop after 2k steps\"). A running task gets it "
+              "after its current step, a queued one when it starts; a waiting one is woken by "
+              "it (its long runs go on). Kept on the task and in its progress.")
+    def note_to_task(task_id: str, text: str, ctx: Context) -> dict:
+        c = who(ctx, writes=True)
+        task(task_id)
+        try:
+            t = store.add_note(task_id, text, c.manager)
+        except T.TaskError as e:
+            raise ToolError(str(e)) from None
+        return t.view(with_progress=False)
+
     @mcp.tool(description="All tasks on this worker, oldest first. Optionally only one state.")
     def list_tasks(ctx: Context, state: str | None = None) -> list[dict]:
         who(ctx)

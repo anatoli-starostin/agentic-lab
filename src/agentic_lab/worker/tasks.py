@@ -29,6 +29,7 @@ _NEXT = {
     WAITING: {QUEUED, CANCELLED},
 }
 MAX_PROGRESS = 200      # progress lines kept per task
+NOTE_MAX = 4000         # characters of a note from the manager (#123)
 
 
 class TaskError(ValueError):
@@ -60,6 +61,8 @@ class Task:
     waiting: dict | None = None     # parked on its runs: {note, runs, since, wake_at}
     wake: str | None = None         # why a parked task was woken (for its resumed session)
     stale_requests: list = field(default_factory=list)  # to withdraw (after a crash), retried
+    # notes from its manager while it's on (#123): [{"at", "from", "text", "delivered"}]
+    notes: list = field(default_factory=list)
 
     def __post_init__(self):
         # a task saved before progress_total existed: its lines so far count (#58)
@@ -154,6 +157,40 @@ class TaskStore:
             task.progress_total += 1
             self._write(task)
             return task
+
+    def add_note(self, task_id, text, sender) -> Task:
+        """A note from the manager for a task not finished yet (#123), kept on it and in its
+        progress. A running session gets it after its current step; a queued one when it
+        starts; a waiting one is woken by it (its runs go on)."""
+        text = (text or "").strip()
+        if not text:
+            raise TaskError("an empty note")
+        with self._lock:
+            task = self.get(task_id)
+            if task.state in TERMINAL or task.cancel_requested:
+                raise TaskError(f"{task_id} is {task.state}"
+                                + (" (being cancelled)" if task.cancel_requested
+                                   and task.state not in TERMINAL else "")
+                                + ": a note can't reach it; submit a new task instead")
+            task.notes = task.notes + [{"at": _now(), "from": sender, "text": text[:NOTE_MAX],
+                                        "delivered": None}]
+            self._write(task)
+            self.add_progress(task_id, f"note from {sender}: {text[:300]}")
+            if task.state == WAITING:
+                return self.update(task_id, state=QUEUED, wake=f"a note from {sender}")
+            return self.get(task_id)
+
+    def take_notes(self, task_id) -> list:
+        """The notes not yet given to the task's session, now marked given."""
+        with self._lock:
+            task = self.get(task_id)
+            out = [n for n in task.notes if not n.get("delivered")]
+            if out:
+                at = _now()
+                for n in out:
+                    n["delivered"] = at
+                self._write(task)
+            return out
 
     def request_cancel(self, task_id) -> Task:
         """Queued tasks are cancelled at once; a running or waiting task is asked to stop

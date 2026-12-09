@@ -16,7 +16,8 @@ from .. import safefs
 from .workers import WorkerError
 
 TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_result",
-              "cancel_task", "pending_approvals", "add_approval_note", "post_file",
+              "cancel_task", "note_to_task", "pending_approvals", "add_approval_note",
+              "post_file",
               "post_worker_file", "send_file_to_worker",
               "read_channel", "shared_vms", "power", "model")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
@@ -321,6 +322,33 @@ def build(ctx):
     async def cancel_task(args):
         return await _task(args, "cancel_task")
 
+    @tool("note_to_task", "Change or add to a task that isn't finished, without stopping it: "
+          "the member's \"also log X\", \"stop after 2k steps\", \"skip the ablation\". The "
+          "worker gets it after its current step (a queued task when it starts; a waiting "
+          "one is woken). Only when the member asks, for a task of theirs; new work is "
+          "submit_task. A note doesn't widen permissions.",
+          {"type": "object", "properties": {
+              "worker": {"type": "string"}, "task_id": {"type": "string"},
+              "text": {"type": "string"}}, "required": ["worker", "task_id", "text"]})
+    async def note_to_task(args):
+        t = ctx.state.tasks.get(args.get("task_id"))
+        if t is None or not visible(ctx, t):
+            return _err("no such task in this conversation (see my_tasks)")
+        if t.worker != args.get("worker"):
+            return _err(f"{t.task_id} runs on {t.worker}")
+        if not (args.get("text") or "").strip():
+            return _err("an empty note")
+        try:
+            r = await ctx.workers.call(args["worker"], "note_to_task",
+                                       {"task_id": args["task_id"], "text": args["text"]})
+        except WorkerError as e:
+            return _err(e)
+        r = r or {}
+        when = ("its session resumes with it (it was waiting; its runs go on)" if r.get("wake")
+                else "it gets it when it starts" if r.get("state") == "queued"
+                else "the worker gets it after its current step")
+        return _text(f"noted on {args['task_id']}: {when}")
+
     @tool("pending_approvals", "Approval requests from your tasks that wait for a human. "
           "You can't decide them; you can add a note for the human.", {})
     async def pending_approvals(args):
@@ -448,5 +476,6 @@ def build(ctx):
 
     return create_sdk_mcp_server("lab", tools=[
         list_workers, submit_task, my_tasks, task_status, task_result, cancel_task,
+        note_to_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
         send_file_to_worker, read_channel, shared_vms, power, model])
