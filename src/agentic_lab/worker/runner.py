@@ -125,7 +125,7 @@ class Decision:
 
 class Approver(Protocol):
     async def ask(self, task: T.Task, tool_name: str, tool_input: dict,
-                  violations: list, stop=None) -> Decision: ...
+                  violations: list, stop=None, filed=None) -> Decision: ...
 
     async def active_grants(self) -> list[dict]: ...
 
@@ -133,7 +133,7 @@ class Approver(Protocol):
 class NoChannelApprover:
     """No approval channel: every request outside the sandbox is denied, with guidance."""
 
-    async def ask(self, task, tool_name, tool_input, violations, stop=None):
+    async def ask(self, task, tool_name, tool_input, violations, stop=None, filed=None):
         return Decision("deny", (
             "No human approval channel is connected, so actions outside the sandbox are "
             "denied. Find a way to do this inside the sandbox (your working folder, /tmp, "

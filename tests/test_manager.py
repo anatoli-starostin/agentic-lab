@@ -835,7 +835,7 @@ class _WidenApprover:
     async def active_grants(self):
         return []
 
-    async def ask(self, asker, tool_name, tool_input, violations):
+    async def ask(self, asker, tool_name, tool_input, violations, filed=None):
         from agentic_lab.worker.runner import Decision
         self.asked.append(list(violations))
         return Decision("grant", grants=[{"kind": "domain", "value": "dl.example.org",

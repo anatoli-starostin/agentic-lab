@@ -16,6 +16,7 @@ import datetime as dt
 import logging
 import os
 import signal
+import time
 from types import SimpleNamespace
 
 import yaml
@@ -93,6 +94,29 @@ class Manager:
         self.started_at, self.last_turn_at = _now(), None
         self.pool = {}
         self.secretary = None     # asking the secretary for the member (#132)
+
+    async def judge_context(self, item):
+        """What a request's judge reads besides the bible (#133): the task's full instruction
+        and the Slack conversation the request came from (the task's, or, for this
+        manager's own request, the one its turn was in)."""
+        conv, instruction = None, None
+        t = self.state.tasks.get(item.get("task_id") or "")
+        if t is not None and t.requester == item.get("human"):
+            conv = self.state.conversations.get(t.conversation)
+            try:
+                view = await asyncio.wait_for(self.workers.call(
+                    t.worker, "task_status", {"task_id": t.task_id}), 8)
+                instruction = (view or {}).get("instruction")
+            except Exception as e:
+                log.debug("task %s for a judge: %s", t.task_id, e)
+        elif not item.get("task_id") and item.get("agent") == self.agent_id:
+            key = self.brain.asked_in.get(item.get("id"))
+            conv = self.state.conversations.get(key) if key else None
+        read = getattr(self.slack, "for_judge", None)
+        lines = []
+        if conv is not None and read is not None:
+            lines = await read(conv.channel, conv.thread_ts, f"{time.time():.6f}")
+        return {"instruction": instruction, "conversation": lines}
 
     def activity(self):
         """What the secretary judges this manager's idleness by (#70): when it started, its
@@ -378,12 +402,20 @@ async def serve(lab_path, agent_id, host=None, port=None):
         status_server.install_signal_handlers = lambda: None   # this process handles signals
         asyncio.create_task(status_server.serve())
     prober = asyncio.create_task(probe_loop(usage, seat, stop))
+    judging = None
+    if broker is not None:          # its member's requests, by their permission bible (#133)
+        from . import judge as J
+        judging = asyncio.create_task(J.loop(
+            broker, stop, env={"CLAUDE_CODE_OAUTH_TOKEN": seat} if seat else {},
+            events=events, context=mgr.judge_context))
     await stop.wait()
     if status_server is not None:
         status_server.should_exit = True
     await slack.stop()
     follower.cancel()
     prober.cancel()
+    if judging is not None:
+        judging.cancel()
 
 
 class ConsoleIO:

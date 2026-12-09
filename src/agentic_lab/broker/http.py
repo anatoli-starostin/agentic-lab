@@ -7,8 +7,14 @@
     POST /v1/tasks               register a submitted task: {worker, task_id, requester}
     GET  /v1/pending             pending requests of its tasks (and its own)
     POST /v1/requests/{id}/context   add a note for the human: {text}
+    GET  /v1/bible?member=       its permission bible for that member (#133)
+    POST /v1/bible               propose a new version: {member, text, why} -> the request
+                                 the member decides (only their approval applies it)
+    GET  /v1/judging             requests waiting for its judgement by the bible (#133)
+    POST /v1/requests/{id}/judgement   {decision: approve|deny|ask, clause, quote, scope,
+                                 reason}: checked by the broker; otherwise the member is asked
   the secretary only (read-only, for the web UI):
-    GET  /v1/overview            all pending requests and all active grants
+    GET  /v1/overview            all pending requests, active grants and bibles
 
 Agents pull decisions; there is no way to push one to an agent. An agent sees only its own
 requests and grants; a manager also sees, and may annotate, those of its tasks.
@@ -134,6 +140,46 @@ def app(broker: Broker, tokens: dict[str, str]):
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse(req.view())
 
+    async def bible(request: HttpRequest):
+        mgr, err = manager_only(request)
+        if err:
+            return err
+        try:
+            if request.method == "POST":
+                d = await body(request)
+                req = broker.propose_bible(mgr, str(d["member"]), str(d["text"]), d.get("why"))
+                return JSONResponse(req.view())
+            member = request.query_params.get("member", "")
+            if member not in broker.humans:
+                raise BrokerError(f"unknown human {member!r}")
+            broker.check_access(mgr, member)
+            from ..policy import bible as BB
+            b = broker.bible(mgr, member)
+            return JSONResponse({**b, "clauses": BB.parse(b["text"]),
+                                 "on": broker.bible_on(member)})
+        except (BrokerError, KeyError, ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    async def judging(request: HttpRequest):
+        mgr, err = manager_only(request)
+        if err:
+            return err
+        return JSONResponse({"requests": broker.for_judging(mgr)})
+
+    async def judgement(request: HttpRequest):
+        mgr, err = manager_only(request)
+        if err:
+            return err
+        try:
+            d = await body(request)
+            if not isinstance(d, dict):
+                raise ValueError("a JSON object, please")
+            req = broker.judgement(request.path_params["rid"], mgr, d)
+        except (BrokerError, ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"state": req.state, "decision": req.decision,
+                             "judge": req.judge})
+
     async def overview(request: HttpRequest):
         agent = caller(request)
         if not agent:
@@ -149,7 +195,8 @@ def app(broker: Broker, tokens: dict[str, str]):
         pending = [{k: r.view()[k] for k in ("id", "agent", "task_id", "human", "detail",
                                               "expires", "manager")} for r in broker.pending()]
         return JSONResponse({"pending": pending, "grants": grants,       # timeouts: #77
-                             "timeouts": {h: broker.timeout_detail(h) for h in broker.humans}})
+                             "timeouts": {h: broker.timeout_detail(h) for h in broker.humans},
+                             "bibles": broker.bibles()})                # #133
 
     async def timeouts(request: HttpRequest):
         """Members' approval timeouts (#77), the secretary only: it checks who may change
@@ -177,4 +224,7 @@ def app(broker: Broker, tokens: dict[str, str]):
         Route("/v1/grants", grants, methods=["GET"]),
         Route("/v1/tasks", register, methods=["POST"]),
         Route("/v1/pending", pending, methods=["GET"]),
+        Route("/v1/bible", bible, methods=["GET", "POST"]),
+        Route("/v1/judging", judging, methods=["GET"]),
+        Route("/v1/requests/{rid}/judgement", judgement, methods=["POST"]),
     ])

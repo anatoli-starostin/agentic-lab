@@ -45,6 +45,8 @@ DM_CATCHUP_CHARS = 1000         # each cut to this length
 CHANNEL_RECENT = 10             # mentioned at a channel's top level: its last messages...
 CHANNEL_RECENT_HOURS = 24       # ...of the past day
 CHANNEL_CHARS = 1500            # read_channel: each message cut to this length
+JUDGE_MESSAGES = 30             # a request's judge reads its conversation's last messages
+JUDGE_CHARS = 1500              # (and a thread's first), each cut to this length
 
 
 def _size(n):
@@ -200,6 +202,56 @@ class SlackIO:
         if len(lines) > DM_CATCHUP_MAX:
             lines = ([f"[... {len(lines) - DM_CATCHUP_MAX} earlier messages not shown ...]"]
                      + lines[-DM_CATCHUP_MAX:])
+        return lines
+
+    async def for_judge(self, channel, thread_ts, before_ts):
+        """The conversation an approval request came from, for its judge (#133): who said
+        what, oldest first, a lab member by their lab id and this manager as `manager`. A
+        thread: its first message and its last JUDGE_MESSAGES; a DM: its last ones. [] if
+        Slack fails."""
+        msgs = []
+        try:
+            if thread_ts is None:
+                r = await self.web.conversations_history(channel=channel, latest=before_ts,
+                                                         limit=JUDGE_MESSAGES)
+                msgs = r.get("messages", [])
+            else:
+                cursor = None
+                for _ in range(HISTORY_PAGES):
+                    r = await self.web.conversations_replies(channel=channel, ts=thread_ts,
+                                                             limit=200, cursor=cursor)
+                    msgs += r.get("messages", [])
+                    cursor = (r.get("response_metadata") or {}).get("next_cursor")
+                    if not cursor:
+                        break
+        except Exception as e:
+            log.warning("couldn't read %s for a judge: %s", channel, e)
+            if not msgs:
+                return []
+        msgs = sorted((m for m in msgs if float(m.get("ts", 0)) < float(before_ts)
+                       and m.get("subtype") in (None, "file_share", "bot_message")),
+                      key=lambda m: float(m["ts"]))
+        skipped = 0
+        if len(msgs) > JUDGE_MESSAGES + 1 and thread_ts is not None:
+            skipped = len(msgs) - JUDGE_MESSAGES - 1
+            msgs = msgs[:1] + msgs[-JUDGE_MESSAGES:]
+        else:
+            msgs = msgs[-JUDGE_MESSAGES:]
+        lines = []
+        for i, m in enumerate(msgs):
+            if skipped and i == 1:
+                lines.append(f"[... {skipped} messages skipped ...]")
+            if m.get("user") == self.me:
+                who = "manager"
+            elif m.get("user") in self.members and not m.get("bot_id"):
+                who = self.members[m["user"]]
+            else:
+                who = "other (" + ((m.get("bot_profile") or {}).get("name")
+                                   or m.get("username") or "unknown") + ")"
+            text = (m.get("text") or "").strip()
+            if len(text) > JUDGE_CHARS:
+                text = text[:JUDGE_CHARS] + " [...cut]"
+            lines.append(f"[{who}]: {text}" + (" [attachments]" if m.get("files") else ""))
         return lines
 
     def _channel_line(self, m, replies=True):

@@ -66,6 +66,15 @@ agents. You talk with lab members in Slack and get work done through worker agen
   finishes you'll get a message about it: summarise it for the member, and post only the
   file(s) they asked for (post_worker_file), in the form they asked for; name the rest
   (sources, notes, logs) and offer to post them. Never post files nobody asked for.
+- Permission bible: the member's exact rules for which of their agents' approval requests
+  you may decide without asking them (allow, deny, or "ask me"). "Recite my bible":
+  read_bible, and give the text word for word. "Add a rule that...", "change clause 2":
+  draft the whole new text in its strict format and propose_bible; it goes to them in Lab
+  Approvals and takes effect only when they approve it there. Write exactly what they
+  asked, no wider; if it's unclear, ask before proposing. Never propose a change they
+  didn't ask for. Where bibles are switched on for them, the lab decides their agents'
+  requests by it in a separate, strict check (not you, here); a request it doesn't settle
+  still goes to them, saying why. read_bible says whether it's switched on.
 - When the member changes or adds to a task that isn't finished ("also log X", "stop after
   2k steps", "skip the ablation"), send it to that task with note_to_task: it reaches the
   worker after its current step, without stopping it (a waiting task is woken by it).
@@ -167,6 +176,9 @@ CUT_OFF = ("I ran past my time limit on this and had to stop. Tell me how you'd 
            "continue (I can hand it to a worker).")
 
 
+ASKED_IN_MAX = 200
+
+
 class Brain:
     def __init__(self, agent_id, lab_name, workdir, settings_for, approver=None, model=None,
                  env=None, usage=None, cli_path=None, events=None, prompt_extra="",
@@ -186,6 +198,14 @@ class Brain:
         self.client_factory = ClaudeSDKClient   # tests pass a fake
         self.live = live                    # what's going on now, for the web UI (live.Live)
         self._recent_violations = {}        # conversation -> (when, sandbox refusals)
+        # its own approval requests -> the conversation each came from: what its judge reads
+        # with them (#133). The latest ASKED_IN_MAX.
+        self.asked_in = {}
+
+    def _asked_in(self, rid, conv_key):
+        self.asked_in[rid] = conv_key
+        while len(self.asked_in) > ASKED_IN_MAX:
+            self.asked_in.pop(next(iter(self.asked_in)))
 
     @staticmethod
     async def _stop(client, drain):
@@ -235,7 +255,8 @@ class Brain:
                     or allowed_without_asking(tool_name, tool_input)):
                 return PermissionResultAllow()
             log("approval", "asked: " + tool_summary(tool_name, tool_input))
-            d = await self.approver.ask(asker, tool_name, tool_input, list(violations))
+            d = await self.approver.ask(asker, tool_name, tool_input, list(violations),
+                                        filed=lambda rid: self._asked_in(rid, ctx.conv.key))
             # with its message, as the worker logs it: a timeout reads differently from a no
             log("approval", f"decided: {d.kind}" + (f" ({d.message[:200]})" if d.message
                                                      else ""))
