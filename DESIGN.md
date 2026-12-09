@@ -422,6 +422,7 @@ accepts only its member's managers), plus the secretary's **read-only** monitori
 | `task_status(task_id)` | `queued \| running \| awaiting_approval \| waiting \| done \| failed \| cancelled`, plus the latest progress line and its long runs (`waiting`: in progress, parked on them, §4.2). |
 | `task_result(task_id)` | All progress lines, its runs with their log tails, and, when finished, the result (summary + artifacts). |
 | `cancel_task(task_id)` | A queued task at once; a running one as soon as the agent can stop; a waiting one with its runs. |
+| `note_to_task(task_id, text)` | Steer a task that isn't finished (#123): the member's "also log X", "stop after 2k steps". Kept on the task (`notes`) and in its progress. A running session gets it after its current step (a PostToolUse hook adds it as context; one that came as the turn ended gets one more turn), a queued task when it starts, a waiting one is woken by it (its runs go on). Too late after `finish_task` (said in its progress). It changes the work, never the permissions. |
 | `list_tasks(state?)` | The queue. |
 | `get_guardrails()` | The worker's sandbox settings, standing and active grants. |
 | `read_file(path)`, `write_file(name, data)` | Files in its working folder (up to 20 MB): results out, attachments in. |
@@ -921,6 +922,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-11-30 | **Shared VMs** (§4.6): a pool of cloud VMs with one worker per member on each, taken in turns. The secretary assigns them under a lock (never one VM to two members), the workers take tasks only with the VM's lease, and a VM goes back to the pool when it's stopped. |
 | 2026-11-30 | **A pool's workers are described once** (`pools:`), made for each of its hosts when lab.yaml is read: 100 shared VMs are 100 lines, not thousands. |
 | 2026-12-08 | **Members choose their agents' model from Slack** (#135): an override the secretary keeps and pushes (lab.yaml stays the default), from the next task or turn, never mid-session; allowed models listed in lab.yaml. |
+| 2026-12-09 | **A manager can steer a running task** (`note_to_task`, #123): a note on the task, delivered after the worker's current step, rather than cancel-and-resubmit or a follow-up task. |
 
 ## 14. Open questions
 
