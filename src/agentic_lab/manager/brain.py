@@ -176,6 +176,9 @@ CUT_OFF = ("I ran past my time limit on this and had to stop. Tell me how you'd 
            "continue (I can hand it to a worker).")
 
 
+ASKED_IN_MAX = 200
+
+
 class Brain:
     def __init__(self, agent_id, lab_name, workdir, settings_for, approver=None, model=None,
                  env=None, usage=None, cli_path=None, events=None, prompt_extra="",
@@ -195,6 +198,14 @@ class Brain:
         self.client_factory = ClaudeSDKClient   # tests pass a fake
         self.live = live                    # what's going on now, for the web UI (live.Live)
         self._recent_violations = {}        # conversation -> (when, sandbox refusals)
+        # its own approval requests -> the conversation each came from: what its judge reads
+        # with them (#133). The latest ASKED_IN_MAX.
+        self.asked_in = {}
+
+    def _asked_in(self, rid, conv_key):
+        self.asked_in[rid] = conv_key
+        while len(self.asked_in) > ASKED_IN_MAX:
+            self.asked_in.pop(next(iter(self.asked_in)))
 
     @staticmethod
     async def _stop(client, drain):
@@ -244,7 +255,8 @@ class Brain:
                     or allowed_without_asking(tool_name, tool_input)):
                 return PermissionResultAllow()
             log("approval", "asked: " + tool_summary(tool_name, tool_input))
-            d = await self.approver.ask(asker, tool_name, tool_input, list(violations))
+            d = await self.approver.ask(asker, tool_name, tool_input, list(violations),
+                                        filed=lambda rid: self._asked_in(rid, ctx.conv.key))
             # with its message, as the worker logs it: a timeout reads differently from a no
             log("approval", f"decided: {d.kind}" + (f" ({d.message[:200]})" if d.message
                                                      else ""))

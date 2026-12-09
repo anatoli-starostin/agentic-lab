@@ -547,8 +547,12 @@ member decides everything.
   manager registered (or the manager's own), with a non-empty bible, first waits for that
   manager's judgement (`GET /v1/judging`, pulled with its broker token). The manager judges
   it in an **isolated call** (`manager/judge.py`): Opus, the member's seat, no tools, no
-  history, only the bible and the request (marked as data), answering `approve`, `deny` or
-  `ask` with the clause, its exact words and a scope. The broker then **checks** it: the
+  session, from the bible, the request and its **context** (all marked as data): the Slack
+  conversation the request came from (the task's, or the manager's own turn's; who said
+  what, its first and latest messages) and the task's full instruction. The context only
+  helps read the bible ("for a task I asked for"); it never permits anything by itself (a
+  "go ahead" in the thread counts only if a clause says so). It answers `approve`, `deny`
+  or `ask` with the clause, its exact words and a scope. The broker then **checks** it: the
   bible in force (same version), a clause that exists and says ALLOW (approve) or DENY
   (deny), its words quoted as they are, a scope within the clause's (`once` for long runs,
   or when there's nothing to grant). Anything else, or no answer in 90 s: the member is asked
