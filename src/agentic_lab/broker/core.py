@@ -304,6 +304,10 @@ class Broker:
             os.makedirs(d, mode=0o700, exist_ok=True)
         self._lock = threading.RLock()
         self.listeners = []         # callables(request) told about new/decided requests
+        # requests waiting for a manager's judgement (#133): an index, so the managers'
+        # frequent polls don't read every request file; rebuilt from the files at start
+        self._judging = {r.id for r in self.pending()
+                         if (r.judge or {}).get("state") == "waiting"}
 
     # storage
     def _write(self, path, data):
@@ -463,6 +467,8 @@ class Broker:
         req.judge = self._judge_first(req)
         with self._lock:
             self._save(req)
+            if (req.judge or {}).get("state") == "waiting":
+                self._judging.add(req.id)
         self._notify(req)
         return req
 
@@ -535,9 +541,9 @@ class Broker:
     def for_judging(self, manager):
         """The requests waiting for `manager`'s judgement, with what it judges them by."""
         out = []
-        for r in self.pending():
+        for r in self._waiting():
             j = r.judge or {}
-            if j.get("state") == "waiting" and j.get("manager") == manager:
+            if j.get("manager") == manager:
                 b = self.bible(manager, r.human)
                 out.append({**{k: r.view()[k] for k in ("id", "agent", "task_id", "human",
                                                           "tool", "detail", "violations",
@@ -557,7 +563,9 @@ class Broker:
             if j.get("manager") != manager:
                 raise BrokerError(f"no request {rid!r}")
             if req.state != PENDING or j.get("state") != "waiting":
+                self._judging.discard(rid)
                 return req
+            self._judging.discard(rid)
             b = self.bible(manager, req.human)
             decision = str((answer or {}).get("decision") or "ask").lower()
             reason = str((answer or {}).get("reason") or "").strip()[:500]
@@ -621,18 +629,33 @@ class Broker:
         self._save(req)
         return req
 
+    def _waiting(self):
+        """The requests still waiting for a judgement (the index, checked against the files:
+        one decided or withdrawn meanwhile drops out)."""
+        out = []
+        for rid in sorted(self._judging):
+            try:
+                r = self.get(rid)
+            except BrokerError:
+                r = None
+            if r is None or r.state != PENDING or (r.judge or {}).get("state") != "waiting":
+                self._judging.discard(rid)
+            else:
+                out.append(r)
+        return out
+
     def _ask_member(self, req, reason):
         req.judge = {**(req.judge or {}), "state": "asked", "reason": reason}
         self._save(req)
+        self._judging.discard(req.id)
 
     def judge_expire(self):
         """Requests their manager didn't judge in time: asked of the member now."""
         out = []
         with self._lock:
-            for req in self.pending():
+            for req in self._waiting():
                 j = req.judge or {}
-                if j.get("state") == "waiting" and now() >= dt.datetime.fromisoformat(
-                        j["until"]):
+                if now() >= dt.datetime.fromisoformat(j["until"]):
                     self._ask_member(req, f"{j.get('manager')} didn't decide it in time")
                     out.append(req)
         for req in out:

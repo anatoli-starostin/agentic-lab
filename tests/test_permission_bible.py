@@ -584,3 +584,11 @@ def test_the_loop_judges_each_waiting_request(lab):
     assert lab.get(r1.id).decision["action"] == "once"
     assert lab.get(r2.id).judge["state"] == "asked" and "couldn't judge" in \
         lab.get(r2.id).judge["reason"]
+
+
+def test_waiting_requests_survive_a_broker_restart(lab, tmp_path):
+    r = ask(lab)
+    again = C.Broker(tmp_path, HUMANS, AGENTS2)           # the broker restarted
+    assert [i["id"] for i in again.for_judging("mgr-alice")] == [r.id]
+    lab.decide(r.id, "deny", "U-ALICE")                    # decided another way meanwhile
+    assert again.for_judging("mgr-alice") == [] and again._judging == set()
