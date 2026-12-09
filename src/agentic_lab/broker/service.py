@@ -33,7 +33,8 @@ def humans_from_lab(lab):
         h = h or {}
         dm = next((c for c in h.get("channels") or [] if c.get("type") == "slack_dm"), {})
         out[hid] = {"slack_user": h.get("slack_user"),
-                    "timeout_s": dm.get("timeout_s", DEFAULT_TIMEOUT_S)}   # None: no timeout
+                    "timeout_s": dm.get("timeout_s", DEFAULT_TIMEOUT_S),   # None: no timeout
+                    "permission_bible": bool(h.get("permission_bible"))}  # #133
     return out
 
 
@@ -88,6 +89,9 @@ async def serve(lab_path, host, port):
         while not stop.is_set():
             for req in broker.expire():
                 log.info("request %s timed out", req.id)
+            for req in broker.judge_expire():
+                log.info("request %s: its manager didn't judge it in time, asking %s",
+                         req.id, req.human)
             await asyncio.sleep(EXPIRE_EVERY_S)
 
     log.info("broker: %d agent(s), %d human(s), slack=%s, serving on %s:%d",

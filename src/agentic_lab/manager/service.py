@@ -378,12 +378,20 @@ async def serve(lab_path, agent_id, host=None, port=None):
         status_server.install_signal_handlers = lambda: None   # this process handles signals
         asyncio.create_task(status_server.serve())
     prober = asyncio.create_task(probe_loop(usage, seat, stop))
+    judging = None
+    if broker is not None:          # its member's requests, by their permission bible (#133)
+        from . import judge as J
+        judging = asyncio.create_task(J.loop(
+            broker, stop, env={"CLAUDE_CODE_OAUTH_TOKEN": seat} if seat else {},
+            events=events))
     await stop.wait()
     if status_server is not None:
         status_server.should_exit = True
     await slack.stop()
     follower.cancel()
     prober.cancel()
+    if judging is not None:
+        judging.cancel()
 
 
 class ConsoleIO:

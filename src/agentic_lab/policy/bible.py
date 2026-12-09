@@ -84,6 +84,24 @@ def parse(text):
     return clauses
 
 
+def _hours(scope):
+    return int(scope.split()[0]) if scope.endswith(" h") else None
+
+
+def within(asked, allowed):
+    """The scope an approval gets: `asked` if the clause's `allowed` scope covers it, else
+    the clause's own (never more than the clause allows)."""
+    try:
+        asked = _scope(asked, 0)
+    except BibleError:
+        asked = "once"
+    if allowed == "always" or asked == "once" or asked == allowed:
+        return asked
+    if _hours(asked) and _hours(allowed) and _hours(asked) <= _hours(allowed):
+        return asked
+    return allowed
+
+
 def normalize(text):
     """The text as kept: checked, trailing spaces and blank edges removed."""
     parse(text)

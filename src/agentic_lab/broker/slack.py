@@ -103,6 +103,8 @@ def request_blocks(req: Request):
                  + "." + (f" Its sandbox doesn't allow {_escape(', '.join(ab['blocked']))}."
                           if ab.get("blocked") else "")}},
     ]
+    if (req.judge or {}).get("reason"):     # #133: why your bible didn't decide it
+        blocks.append(_plain(f"Not decided by your permission bible: {req.judge['reason']}"))
     # the agent's own words: plain text (no markup or links), and said to be its words
     said = [f"{k}: {ab[key]}" for key, k in (("why", "Why"), ("task", "Task"),
                                               ("progress", "Latest progress")) if ab.get(key)]
@@ -178,6 +180,41 @@ def decided_blocks(req: Request):
     return blocks
 
 
+def _by_bible(req):
+    return str((req.decision or {}).get("by") or "").startswith("manager:")
+
+
+def bible_line(req):
+    """One request decided under a bible, for the hourly message."""
+    d = req.decision or {}
+    b = d.get("bible") or {}
+    what = (req.about or {}).get("what") or req.detail[:80]
+    head = "⛔ denied" if d.get("action") == "deny" else "✅ approved"
+    scope = "" if d.get("action") == "deny" else f", {b.get('scope') or 'once'}"
+    tail = " · *revoked*" if d.get("revoked") else ""
+    return (f"{head} · *{_escape(_bare(req.agent))}*: {_escape(_bare(what))[:120]} "
+            f"· clause {b.get('clause')}{scope}{tail}")
+
+
+def digest_blocks(reqs, title):
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": title}}]
+    for r in reqs:
+        sec = {"type": "section", "text": {"type": "mrkdwn", "text": bible_line(r)}}
+        d = r.decision or {}
+        if d.get("grants") and not d.get("revoked"):
+            sec["accessory"] = {"type": "button", "action_id": "revoke",
+                                "text": {"type": "plain_text", "text": "Revoke"},
+                                "value": f"{r.id}|revoke"}
+        blocks.append(sec)
+    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
+                   "Decided by your manager under your permission bible. Revoking takes the "
+                   "grant back; the bible stays as it is (ask your manager to change it)."}]})
+    return blocks
+
+
+DIGEST_MAX = 40             # requests per hourly message (then a new one)
+
+
 class SlackChannel:
     def __init__(self, broker: Broker, bot_token, app_token):
         self.broker = broker
@@ -190,7 +227,13 @@ class SlackChannel:
     def _on_change(self, req: Request):
         if self.loop is None:
             return
-        coro = self._post(req) if req.state == PENDING and not req.channel_ref else self._update(req)
+        if req.state == PENDING and (req.judge or {}).get("state") == "waiting":
+            return                  # its manager judges it by the bible first (#133)
+        if req.state != PENDING and _by_bible(req):
+            coro = self._digest(req)
+        else:
+            coro = (self._post(req) if req.state == PENDING and not req.channel_ref
+                    else self._update(req))
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
@@ -228,6 +271,65 @@ class SlackChannel:
         except Exception:
             log.exception("could not update the message for %s", req.id)
 
+    # requests decided under a bible: one message an hour per member, updated in place;
+    # "always" grants and "tell me" clauses in a message of their own, at once (#133)
+    def _digests(self):
+        import json
+        import os
+        path = os.path.join(self.broker.root, "digests.json")
+        try:
+            with open(path) as f:
+                return path, json.load(f)
+        except (OSError, ValueError):
+            return path, {"messages": {}, "current": {}}
+
+    async def _digest(self, req: Request):
+        path, st = self._digests()
+        ref = req.channel_ref or self.broker.get(req.id).channel_ref
+        try:
+            if ref.get("digest"):               # already shown: e.g. revoked, update it
+                key = ref["ts"]
+            else:
+                user = self.broker.humans.get(req.human, {}).get("slack_user")
+                if not user:
+                    return
+                d = req.decision or {}
+                b = d.get("bible") or {}
+                at_once = b.get("tell") or b.get("scope") == "always"
+                hour = (d.get("at") or "")[:13]
+                cur = st["current"].get(req.human) or {}
+                msg = st["messages"].get(cur.get("ts") or "")
+                if at_once or not msg or cur.get("hour") != hour or \
+                        len(msg["items"]) >= DIGEST_MAX:
+                    im = await self.web.conversations_open(users=user)
+                    channel = im["channel"]["id"]
+                    title = (f"*Approved now under your permission bible* (clause "
+                             f"{b.get('clause')})" if at_once else
+                             f"*Decided under your permission bible* ({hour[11:13]}:00 UTC hour)")
+                    r = await self.web.chat_postMessage(
+                        channel=channel, blocks=digest_blocks([req], title),
+                        text=_escape(f"{req.agent}: decided under your permission bible"))
+                    key = r["ts"]
+                    st["messages"][key] = {"channel": channel, "title": title,
+                                           "items": [req.id]}
+                    if not at_once:
+                        st["current"][req.human] = {"hour": hour, "ts": key}
+                else:
+                    key = cur["ts"]
+                    msg["items"].append(req.id)
+                self.broker.set_channel_ref(req.id, {"channel": st["messages"][key]["channel"],
+                                                     "ts": key, "digest": True})
+                self.broker._write(path, st)
+            m = st["messages"].get(key)
+            if not m:
+                return
+            reqs = [self.broker.get(rid) for rid in m["items"]]
+            await self.web.chat_update(channel=m["channel"], ts=key,
+                                       blocks=digest_blocks(reqs, m["title"]),
+                                       text=_escape("decided under your permission bible"))
+        except Exception:
+            log.exception("could not show %s in the bible summary", req.id)
+
     # Slack -> broker
     async def _on_socket(self, client: SocketModeClient, sreq: SocketModeRequest):
         await client.send_socket_mode_response(SocketModeResponse(envelope_id=sreq.envelope_id))
@@ -237,7 +339,10 @@ class SlackChannel:
                 user = (p.get("user") or {}).get("id")
                 for a in p.get("actions") or []:
                     rid, _, action = (a.get("value") or "").partition("|")
-                    self._decide(rid, action, user, None, p)
+                    if action == "revoke":
+                        self._revoke(rid, user, p)
+                    else:
+                        self._decide(rid, action, user, None, p)
             elif sreq.type == "events_api":
                 ev = p.get("event") or {}
                 if (ev.get("type") == "message" and ev.get("channel_type") == "im"
@@ -264,13 +369,22 @@ class SlackChannel:
                 self.loop.create_task(self.web.chat_postEphemeral(
                     channel=payload["channel"]["id"], user=user, text=f"Not applied: {e}"))
 
+    def _revoke(self, rid, user, payload):
+        try:
+            self.broker.revoke(rid, user)
+        except BrokerError as e:
+            log.warning("revoke of %s by %s refused: %s", rid, user, e)
+            if payload and payload.get("channel"):
+                self.loop.create_task(self.web.chat_postEphemeral(
+                    channel=payload["channel"]["id"], user=user, text=f"Not revoked: {e}"))
+
     async def start(self):
         self.loop = asyncio.get_running_loop()
         self.socket.socket_mode_request_listeners.append(self._on_socket)
         await self.socket.connect()
         # requests filed while we were down: post them now
         for req in self.broker.pending():
-            if not req.channel_ref:
+            if not req.channel_ref and (req.judge or {}).get("state") != "waiting":
                 await self._post(req)
 
     async def stop(self):

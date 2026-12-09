@@ -33,6 +33,13 @@ PENDING, DECIDED = "pending", "decided"
 # a manager's proposed new permission bible (#133, policy/bible.py): decided like any
 # request, by its member only (approve = "once"), and applied only then
 BIBLE_TOOL = "lab:permission_bible"
+JUDGE_S = 90                    # a manager's judgement after this: the member is asked
+ALWAYS = dt.timedelta(days=3650)    # an "always" grant (revocable like any other)
+# never decided by a bible, whatever it says: credentials and the lab's own configuration
+SECRET_PATHS = re.compile(
+    r"\.config/agentic-lab|/etc/agentic-lab|claude-oauth-token|\.ssh/|id_(?:rsa|ed25519|ecdsa)"
+    r"|\.aws/credentials|\.netrc|\.git-credentials|\.docker/config\.json|/secrets?/"
+    r"|\.local/state/agentic-lab", re.I)
 ACTIONS = ("once", "hour", "task", "deny")
 TASK_GRANT_MAX = dt.timedelta(hours=24)      # a "this task" grant never outlives a day
 DEFAULT_TIMEOUT_S = None        # no timeout: a request waits for its human (lab.yaml: timeout_s)
@@ -72,6 +79,10 @@ class Request:
     # in plain words, for the human (summary()): what it wants, the agent's own reason, the
     # task and its latest progress. The agent's words are its claim; `detail` is what runs
     about: dict | None = None
+    # judged by its manager against the member's permission bible first (#133): {"state":
+    # "waiting" | "asked", "manager", "until", "version", "reason"}; asked: the member is
+    # asked as usual (the bible didn't settle it, or the manager didn't answer in time)
+    judge: dict | None = None
 
     def view(self):
         return asdict(self)
@@ -449,6 +460,7 @@ class Broker:
             expires=_iso(t + dt.timedelta(seconds=int(timeout))) if timeout else None,
             manager=manager, requester_confirmed=confirmed,
             about=summary(tool, tool_input, violations, about))
+        req.judge = self._judge_first(req)
         with self._lock:
             self._save(req)
         self._notify(req)
@@ -487,6 +499,167 @@ class Broker:
                         out.setdefault(m, {})[name[:-5]] = b
         return out
 
+    def bible_on(self, member):
+        """Is `member`'s manager allowed to decide by their bible (lab.yaml)?"""
+        return bool((self.humans.get(member) or {}).get("permission_bible"))
+
+    def _judge_first(self, req):
+        """Whether a new request goes to its manager's judgement before its member (#133):
+        their bible is switched on and not empty, and no limit says it's the member's.
+        None: asked at once, as without a bible."""
+        if req.tool == BIBLE_TOOL or not req.manager or not self.bible_on(req.human):
+            return None
+        b = self.bible(req.manager, req.human)
+        if not b["version"] or not b["text"].strip():
+            return None
+        why = self.beyond_bibles(req)
+        if why:
+            return {"state": "asked", "manager": req.manager, "version": b["version"],
+                    "reason": why}
+        return {"state": "waiting", "manager": req.manager, "version": b["version"],
+                "until": _iso(now() + dt.timedelta(seconds=JUDGE_S))}
+
+    def beyond_bibles(self, req):
+        """Why no bible may decide `req` (None if one may): limits in code, whatever a
+        bible says."""
+        a = self.agents.get(req.agent) or {}
+        if a.get("human") != req.human:
+            return "it's for an agent that isn't the member's own"
+        if TRUNCATED in req.detail:
+            return "it's too long to show in full"
+        text = " ".join([req.detail, *[str(o.get("value")) for o in req.options]])
+        if SECRET_PATHS.search(text):
+            return "it touches credentials or the lab's configuration"
+        return None
+
+    def for_judging(self, manager):
+        """The requests waiting for `manager`'s judgement, with what it judges them by."""
+        out = []
+        for r in self.pending():
+            j = r.judge or {}
+            if j.get("state") == "waiting" and j.get("manager") == manager:
+                b = self.bible(manager, r.human)
+                out.append({**{k: r.view()[k] for k in ("id", "agent", "task_id", "human",
+                                                          "tool", "detail", "violations",
+                                                          "options", "about", "created")},
+                            "bible": {"version": b["version"], "text": b["text"]},
+                            "now": _iso(now())})
+        return out
+
+    def judgement(self, rid, manager, answer) -> Request:
+        """`manager`'s judgement of a request against the member's bible, checked here:
+        approve or deny only on a clause of the bible in force that says so, quoted word for
+        word, within its scope. Anything else: the member is asked."""
+        from ..policy import bible as BB
+        with self._lock:
+            req = self.get(rid)
+            j = req.judge or {}
+            if j.get("manager") != manager:
+                raise BrokerError(f"no request {rid!r}")
+            if req.state != PENDING or j.get("state") != "waiting":
+                return req
+            b = self.bible(manager, req.human)
+            decision = str((answer or {}).get("decision") or "ask").lower()
+            reason = str((answer or {}).get("reason") or "").strip()[:500]
+            clause, problem = None, None
+            if decision not in ("approve", "deny"):
+                problem = reason or "the bible doesn't settle it"
+            elif b["version"] != j.get("version") or not b["text"].strip():
+                problem = "the bible changed while it was being judged"
+            else:
+                try:
+                    n = int((answer or {}).get("clause"))
+                    clause = next(c for c in BB.parse(b["text"]) if c["n"] == n)
+                except (TypeError, ValueError, StopIteration):
+                    problem = "its answer named no clause of the bible"
+            if clause is not None:
+                quote = " ".join(str((answer or {}).get("quote") or "").split())
+                want = "ALLOW" if decision == "approve" else "DENY"
+                if clause["effect"] != want:
+                    problem = f"clause {clause['n']} is {clause['effect']}, not {want}"
+                elif len(quote) < 8 or quote.lower() not in " ".join(
+                        clause["text"].split()).lower():
+                    problem = f"its quote isn't the words of clause {clause['n']}"
+            if problem:
+                self._ask_member(req, f"{manager} didn't decide it by your bible: {problem}")
+                notify = req
+            else:
+                notify = self._apply_judgement(req, manager, decision, clause, b["version"],
+                                               (answer or {}).get("scope"), reason, quote)
+        self._notify(notify)
+        return notify
+
+    def _apply_judgement(self, req, manager, decision, clause, version, scope, reason, quote):
+        from ..policy import bible as BB
+        t = now()
+        record = {"clause": clause["n"], "version": version, "quote": quote,
+                  "reason": reason, "tell": clause["tell"], "manager": manager}
+        if decision == "deny":
+            req.state = DECIDED
+            req.decision = {"action": "deny", "by": f"manager:{manager}", "at": _iso(t),
+                            "note": f"Denied by {manager} under clause {clause['n']} of "
+                                    f"{req.human}'s permission bible"
+                                    + (f": {reason}" if reason else "."), "bible": record}
+            self._save(req)
+            return req
+        scope = BB.within(str(scope or "once"), clause["scope"])
+        if not req.options or req.tool in ONE_OFF_ONLY:
+            scope = "once"          # nothing to grant, or a long run: this one, approved
+        record["scope"] = scope
+        decision = {"action": "once", "by": f"manager:{manager}", "at": _iso(t),
+                    "note": None, "bible": record}
+        if scope != "once":
+            until = (t + TASK_GRANT_MAX if scope == "task" else t + ALWAYS
+                     if scope == "always" else t + dt.timedelta(hours=int(scope.split()[0])))
+            grants = [{**o, "expires": _iso(until), "granted_by": f"{manager} (bible clause "
+                       f"{clause['n']})", "task_id": req.task_id if scope == "task" else None,
+                       "request": req.id, **({"always": True} if scope == "always" else {})}
+                      for o in req.options]
+            self._add_grants(req.agent, grants)
+            decision.update(action="task" if scope == "task" else "hour", grants=grants)
+        req.state, req.decision = DECIDED, decision
+        self._save(req)
+        return req
+
+    def _ask_member(self, req, reason):
+        req.judge = {**(req.judge or {}), "state": "asked", "reason": reason}
+        self._save(req)
+
+    def judge_expire(self):
+        """Requests their manager didn't judge in time: asked of the member now."""
+        out = []
+        with self._lock:
+            for req in self.pending():
+                j = req.judge or {}
+                if j.get("state") == "waiting" and now() >= dt.datetime.fromisoformat(
+                        j["until"]):
+                    self._ask_member(req, f"{j.get('manager')} didn't decide it in time")
+                    out.append(req)
+        for req in out:
+            self._notify(req)
+        return out
+
+    def revoke(self, rid, by_slack_user) -> Request:
+        """The member takes back the grants a request gave (e.g. one their manager gave
+        under their bible). Their bible stays as it is."""
+        with self._lock:
+            req = self.get(rid)
+            expected = self.humans.get(req.human, {}).get("slack_user")
+            if not expected or by_slack_user != expected:
+                raise BrokerError("only the person it was for can revoke it")
+            try:
+                with open(self._grant_path(req.agent)) as f:
+                    all_grants = json.load(f)
+            except FileNotFoundError:
+                all_grants = []
+            kept = [g for g in all_grants if g.get("request") != rid]
+            if len(kept) != len(all_grants):
+                self._write(self._grant_path(req.agent), kept)
+            req.decision = {**(req.decision or {}), "revoked": _iso(now())}
+            self._save(req)
+        self._notify(req)
+        return req
+
     def propose_bible(self, manager, member, text, why=None) -> Request:
         """A manager proposes a new version of its member's bible: a request to the member
         (the change in full), which takes effect only when they approve it."""
@@ -496,6 +669,9 @@ class Broker:
         if member not in self.humans:
             raise BrokerError(f"unknown human {member!r}")
         self.check_access(manager, member)
+        if not self.bible_on(member):
+            raise BrokerError(f"permission bibles aren't switched on for {member} (lab.yaml: "
+                              "humans.<id>.permission_bible)")
         try:
             text = BB.normalize(text)
         except BB.BibleError as e:

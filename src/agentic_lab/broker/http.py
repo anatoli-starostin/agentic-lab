@@ -10,6 +10,9 @@
     GET  /v1/bible?member=       its permission bible for that member (#133)
     POST /v1/bible               propose a new version: {member, text, why} -> the request
                                  the member decides (only their approval applies it)
+    GET  /v1/judging             requests waiting for its judgement by the bible (#133)
+    POST /v1/requests/{id}/judgement   {decision: approve|deny|ask, clause, quote, scope,
+                                 reason}: checked by the broker; otherwise the member is asked
   the secretary only (read-only, for the web UI):
     GET  /v1/overview            all pending requests, active grants and bibles
 
@@ -152,9 +155,30 @@ def app(broker: Broker, tokens: dict[str, str]):
             broker.check_access(mgr, member)
             from ..policy import bible as BB
             b = broker.bible(mgr, member)
-            return JSONResponse({**b, "clauses": BB.parse(b["text"])})
+            return JSONResponse({**b, "clauses": BB.parse(b["text"]),
+                                 "on": broker.bible_on(member)})
         except (BrokerError, KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+
+    async def judging(request: HttpRequest):
+        mgr, err = manager_only(request)
+        if err:
+            return err
+        return JSONResponse({"requests": broker.for_judging(mgr)})
+
+    async def judgement(request: HttpRequest):
+        mgr, err = manager_only(request)
+        if err:
+            return err
+        try:
+            d = await body(request)
+            if not isinstance(d, dict):
+                raise ValueError("a JSON object, please")
+            req = broker.judgement(request.path_params["rid"], mgr, d)
+        except (BrokerError, ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"state": req.state, "decision": req.decision,
+                             "judge": req.judge})
 
     async def overview(request: HttpRequest):
         agent = caller(request)
@@ -201,4 +225,6 @@ def app(broker: Broker, tokens: dict[str, str]):
         Route("/v1/tasks", register, methods=["POST"]),
         Route("/v1/pending", pending, methods=["GET"]),
         Route("/v1/bible", bible, methods=["GET", "POST"]),
+        Route("/v1/judging", judging, methods=["GET"]),
+        Route("/v1/requests/{rid}/judgement", judgement, methods=["POST"]),
     ])

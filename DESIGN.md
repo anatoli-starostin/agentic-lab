@@ -541,9 +541,25 @@ member decides everything.
   pending one, and one made against an older version can't be applied.
 - The member asks their manager to recite it (`read_bible`, word for word); the dashboard
   shows a member their own and admins every one.
-- Deciding requests by it (an isolated judge on the manager, quoted clauses checked in
-  code, limits no bible lifts, the hourly Lab Approvals summary) is the second part: until
-  then a bible is kept, not applied.
+- **Switched on per member** in `lab.yaml` (`humans.<id>.permission_bible: true`; off by
+  default): without it a member has no bible to change and every request is theirs.
+- **Deciding by it.** A request from one of the member's own agents, of a task their
+  manager registered (or the manager's own), with a non-empty bible, first waits for that
+  manager's judgement (`GET /v1/judging`, pulled with its broker token). The manager judges
+  it in an **isolated call** (`manager/judge.py`): Opus, the member's seat, no tools, no
+  history, only the bible and the request (marked as data), answering `approve`, `deny` or
+  `ask` with the clause, its exact words and a scope. The broker then **checks** it: the
+  bible in force (same version), a clause that exists and says ALLOW (approve) or DENY
+  (deny), its words quoted as they are, a scope within the clause's (`once` for long runs,
+  or when there's nothing to grant). Anything else, or no answer in 90 s: the member is asked
+  as usual, told why the bible didn't settle it.
+- **Limits no bible lifts** (always the member's): another member's agent, credentials or
+  the lab's configuration in what would run, a request too long to show in full.
+- **Lab Approvals** shows what was decided under the bible in one message per hour per
+  member, updated in place (agent, what, clause, scope), with **Revoke** for the grants it
+  gave (the bible stays); an `always` grant, or a clause with `tell me`, in a message of its
+  own at once. Grants show "given by <manager> (bible clause N)"; `always` ones last until
+  revoked.
 
 ### 6.4 Secrets
 
@@ -630,6 +646,7 @@ humans:
     name: Alice
     slack_user: U0123ABC
     admin: true                          # may read every agent's log, administer the lab
+    permission_bible: true               # optional: her manager may decide by her bible (#133)
     tailscale_login: alice@example.org   # how the web UI recognises her (her agents' logs)
     channels:
       - {type: slack_dm, on_timeout: deny}
@@ -942,7 +959,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-11-30 | **A pool's workers are described once** (`pools:`), made for each of its hosts when lab.yaml is read: 100 shared VMs are 100 lines, not thousands. |
 | 2026-12-08 | **Members choose their agents' model from Slack** (#135): an override the secretary keeps and pushes (lab.yaml stays the default), from the next task or turn, never mid-session; allowed models listed in lab.yaml. |
 | 2026-12-09 | **A manager can steer a running task** (`note_to_task`, #123): a note on the task, delivered after the worker's current step, rather than cancel-and-resubmit or a follow-up task. |
-| 2026-12-09 | **Permission bibles** (#133): a manager decides its member's requests by the member's own exact rules, which only the member changes (approving its manager's proposal in Lab Approvals); first part: the bible itself, kept and versioned, not yet applied. |
+| 2026-12-09 | **Permission bibles** (#133): a manager decides its member's requests by the member's own exact rules, which only the member changes (approving its manager's proposal in Lab Approvals). Judged in an isolated Opus call, checked in code (quoted clause, scope), anything unsure goes to the member; switched on per member in lab.yaml. |
 
 ## 14. Open questions
 

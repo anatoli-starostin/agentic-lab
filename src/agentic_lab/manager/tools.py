@@ -63,6 +63,12 @@ class BrokerClient:
     async def bible(self, member):
         return await self._req("GET", "/v1/bible", params={"member": member})
 
+    async def judging(self):
+        return (await self._req("GET", "/v1/judging"))["requests"]
+
+    async def judgement(self, rid, answer):
+        return await self._req("POST", f"/v1/requests/{rid}/judgement", json=answer)
+
     async def propose_bible(self, member, text, why=None):
         return await self._req("POST", "/v1/bible", json={"member": member, "text": text,
                                                           "why": why})
@@ -376,11 +382,14 @@ def build(ctx):
             b = await ctx.broker.bible(ctx.requester)
         except WorkerError as e:
             return _err(e)
+        on = ("" if b.get("on") else " Permission bibles aren't switched on for them in "
+              "this lab yet (an admin does that in lab.yaml): it isn't applied, and they "
+              "can't change it yet.")
         if not b.get("version"):
             return _text("No permission bible yet (version 0): the member decides every "
-                         "request themselves.")
+                         "request themselves." + on)
         return _text(f"Permission bible v{b['version']}, approved by {b.get('approved_by')} "
-                     f"at {b.get('at')}:\n\n{b.get('text')}")
+                     f"at {b.get('at')}:{on}\n\n{b.get('text')}")
 
     @tool("propose_bible", "Propose a new version of the member's permission bible, when "
           "they ask you to change it: `text` is the WHOLE new bible (not just the change), "

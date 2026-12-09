@@ -394,7 +394,9 @@ def _approvals(state):
         f"<tr><td>{e(agent)}</td><td>{e(kind)} <b>{e(value)}</b>"
         + (f" <span class='muted small'>×{len(gs)}</span>" if len(gs) > 1 else "")
         + f"</td><td>{e(', '.join(sorted({g.get('granted_by') or '?' for g in gs})))}</td>"
-        f"<td class='muted small'>until {e(_clock(max(g['expires'] for g in gs)))}</td></tr>"
+        + ("<td class='muted small'>always (revocable)</td></tr>" if any(
+            g.get("always") for g in gs) else
+           f"<td class='muted small'>until {e(_clock(max(g['expires'] for g in gs)))}</td></tr>")
         for (agent, kind, value), gs in _grouped(ap.get("grants") or {}))
     return ("<section><h2>Approvals</h2><table><tr><th>Agent</th><th>Asks</th><th>Who decides"
             "</th><th></th></tr>" + (pend or "<tr><td class=muted colspan=4>nothing pending"
