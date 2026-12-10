@@ -19,18 +19,29 @@ UNREACHABLE = ("The approval service can't be reached, so actions outside the sa
                "denied for now. Find a way inside the sandbox, or report what you'd need.")
 
 
-def _explain(decision):
-    """What the agent is told for a decision that isn't 'allow' or 'grant'."""
+def _explain(decision, judge=None):
+    """What the agent is told for a decision that isn't 'allow' or 'grant'. `judge`: the
+    request's judging by the member's permission bible (#133), when it went to the member
+    after that: why the bible didn't settle it, so the agent (and its manager, through its
+    report) can act on it instead of asking the same again."""
     action, note = decision.get("action"), decision.get("note")
+    j = judge if isinstance(judge, dict) else {}
+    bible = ""
+    if j.get("state") == "asked" and not str(decision.get("by") or "").startswith("manager:"):
+        bible = (" Before the human was asked, it was checked against their permission "
+                 "bible, which didn't settle it: " + str(j.get("problem") or j.get("reason")
+                                                         or "no reason given")[:600]
+                 + ". Report this reason in finish_task, so your manager can address it.")
     if action == "timeout":
         return ("Nobody answered in time, so this wasn't run, but it wasn't refused either: the "
                 "action isn't forbidden and your goal still stands. Look for a way to reach it "
                 "inside the sandbox (your working folder, /tmp, allowed hosts); ask again only "
-                "if there's no other way.")
+                "if there's no other way." + bible)
     msg = "A human denied this."
     if note:
         msg += f" They said: {note}"
-    return msg + " Don't retry the same thing; find another way, or report it in finish_task."
+    return (msg + " Don't retry the same thing; find another way, or report it in "
+            "finish_task." + bible)
 
 
 def about(task):
@@ -94,7 +105,7 @@ class BrokerApprover:
             return Decision("allow")
         if d.get("action") in ("hour", "task"):
             return Decision("grant", grants=d.get("grants") or [])
-        return Decision("deny", _explain(d))
+        return Decision("deny", _explain(d, req.get("judge")))
 
     async def withdraw(self, rid):
         """Withdraw a request filed earlier (e.g. by this worker before it restarted).

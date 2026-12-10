@@ -22,6 +22,9 @@ class Conversation:
     meanwhile: list = field(default_factory=list)
     # DMs only: the latest message a turn has seen here; later ones are caught up on
     last_seen_ts: str | None = None
+    # what the lab tells its next (owner's) turn here, e.g. why the member's permission
+    # bible didn't settle a request from this conversation (#133)
+    lab_notes: list = field(default_factory=list)
 
 
 @dataclass

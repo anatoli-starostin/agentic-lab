@@ -11,10 +11,13 @@ requests waiting for it (GET /v1/judging) and posts each judgement; one it can't
 time goes to the member.
 """
 import asyncio
+import datetime as dt
 import json
 import logging
+import os
 import re
 import tempfile
+import time
 
 log = logging.getLogger("agentic_lab.manager")
 
@@ -24,6 +27,7 @@ JUDGE_TIMEOUT_S = 75        # the broker asks the member after 90 s anyway
 CONTEXT_TIMEOUT_S = 15      # reading the conversation: without it after this
 CONTEXT_CHARS = 12000       # the conversation, at most (its latest messages)
 INSTRUCTION_CHARS = 4000    # the task's instruction, at most
+KEEP_DAYS = 30              # each judgement's prompt and answer, kept this long (`record`)
 SYSTEM = """You are a strict permission judge in a research lab. An AI agent working for a \
 lab member asked to do something its sandbox doesn't allow. The member wrote a permission \
 bible: numbered rules saying what may be approved for them (ALLOW, with the most it may \
@@ -117,6 +121,40 @@ def parse(text):
     return d
 
 
+def record(log_dir, item, answer, outcome):
+    """Keep what the judge saw (its whole prompt) and said (its raw answer too), and what came
+    of it, as <log_dir>/<request id>.json, for KEEP_DAYS (`prune`)."""
+    if not log_dir:
+        return
+    try:
+        os.makedirs(log_dir, mode=0o700, exist_ok=True)
+        rid = re.sub(r"[^A-Za-z0-9_-]", "_", str(item.get("id") or "unknown"))
+        out = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+               "request": item.get("id"), "agent": item.get("agent"),
+               "member": item.get("human"), "model": JUDGE_MODEL, "system": SYSTEM,
+               "prompt": prompt(item), "answer": answer, "outcome": outcome}
+        path = os.path.join(log_dir, f"{rid}.json")
+        with open(path + ".tmp", "w") as f:
+            json.dump(out, f, indent=1, default=str)
+        os.replace(path + ".tmp", path)
+    except Exception as e:
+        log.warning("couldn't keep the judgement of %s: %s", item.get("id"), e)
+
+
+def prune(log_dir, days=KEEP_DAYS):
+    """Drop the judgements older than `days`."""
+    if not log_dir or not os.path.isdir(log_dir):
+        return
+    cutoff = time.time() - days * 86400
+    for name in os.listdir(log_dir):
+        path = os.path.join(log_dir, name)
+        try:
+            if name.endswith(".json") and os.path.getmtime(path) < cutoff:
+                os.remove(path)
+        except OSError:
+            pass
+
+
 async def opus(item, env=None):
     """One isolated judgement: no tools, no settings, no memory, one turn."""
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ResultMessage,
@@ -131,10 +169,13 @@ async def opus(item, env=None):
                 text += "".join(b.text for b in msg.content if isinstance(b, TextBlock))
             elif isinstance(msg, ResultMessage) and msg.result:
                 text = msg.result
-    return parse(text)
+    return {**parse(text), "raw": (text or "")[:4000]}
 
 
-async def judge_one(broker, item, judge=opus, env=None, events=None, context=None):
+async def judge_one(broker, item, judge=opus, env=None, events=None, context=None,
+                    log_dir=None, asked=None):
+    """Judge `item`, post the judgement, keep it (`record`); `asked(item, judge)` when it
+    went to the member after all (the manager's conversation is told why)."""
     if context is not None:     # what it judges by besides: without it if it can't be read
         try:
             item = {**item, "context": await asyncio.wait_for(context(item),
@@ -145,8 +186,11 @@ async def judge_one(broker, item, judge=opus, env=None, events=None, context=Non
         answer = await asyncio.wait_for(judge(item, env=env), JUDGE_TIMEOUT_S)
     except Exception as e:
         answer = {"decision": "ask", "reason": f"couldn't judge it ({type(e).__name__})"}
+    outcome = None
     try:
-        r = await broker.judgement(item["id"], answer)
+        r = await broker.judgement(item["id"], {k: v for k, v in answer.items()
+                                                if k != "raw"})
+        outcome = {k: (r or {}).get(k) for k in ("state", "decision", "judge")}
         d = (r or {}).get("decision") or {}
         what = (f"{d.get('action')} (clause {(d.get('bible') or {}).get('clause')})"
                 if d else "asked the member")
@@ -154,15 +198,29 @@ async def judge_one(broker, item, judge=opus, env=None, events=None, context=Non
         if events is not None:
             events.add("bible", f"{item.get('agent')}: {what}", request=item["id"],
                        member=item.get("human"))
+        j = (r or {}).get("judge") or {}
+        if asked is not None and not d and j.get("state") == "asked":
+            try:
+                await asked(item, {**j, "expires": (r or {}).get("expires")})
+            except Exception as e:
+                log.warning("couldn't tell the conversation about %s: %s", item.get("id"), e)
     except Exception as e:
         log.warning("couldn't send the judgement of %s: %s", item.get("id"), e)
+        outcome = {"error": f"{type(e).__name__}: {e}"}
+    record(log_dir, item, answer, outcome)
 
 
-async def loop(broker, stop, judge=opus, env=None, events=None, context=None):
+async def loop(broker, stop, judge=opus, env=None, events=None, context=None, log_dir=None,
+               asked=None):
     """Pull the requests waiting for this manager's judgement and judge each (in parallel,
-    each once). `context(item)`: {"instruction", "conversation"} for it."""
+    each once). `context(item)`: {"instruction", "conversation"} for it; `log_dir`: where
+    judgements are kept (`record`); `asked`: see judge_one."""
     busy = set()
+    pruned = 0.0
     while not stop.is_set():
+        if time.monotonic() - pruned > 3600:
+            pruned = time.monotonic()
+            prune(log_dir)
         try:
             items = await broker.judging()
         except Exception as e:
@@ -172,7 +230,8 @@ async def loop(broker, stop, judge=opus, env=None, events=None, context=None):
             if item["id"] in busy:
                 continue
             busy.add(item["id"])
-            t = asyncio.create_task(judge_one(broker, item, judge, env, events, context))
+            t = asyncio.create_task(judge_one(broker, item, judge, env, events, context,
+                                              log_dir, asked))
             t.add_done_callback(lambda _t, rid=item["id"]: busy.discard(rid))
         try:
             await asyncio.wait_for(stop.wait(), POLL_S)

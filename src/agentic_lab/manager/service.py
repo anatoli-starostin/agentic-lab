@@ -68,6 +68,7 @@ def compose(lab, msg, guest_thread=None):
 
 
 MEANWHILE_MAX = 20      # guest lines kept for the owner's next turn
+LAB_NOTES_MAX = 10      # the lab's notes kept for a conversation's next turn
 
 CATCH_UP = ("[lab] While you weren't running, these direct messages came here (oldest "
             "first; you haven't seen or answered them). Answer them along with the new one "
@@ -95,23 +96,47 @@ class Manager:
         self.pool = {}
         self.secretary = None     # asking the secretary for the member (#132)
 
-    async def judge_context(self, item):
-        """What a request's judge reads besides the bible (#133): the task's full instruction
-        and the Slack conversation the request came from (the task's, or, for this
-        manager's own request, the one its turn was in)."""
-        conv, instruction = None, None
+    def _conv_of(self, item):
+        """The conversation a request came from: its task's (that member's), or, for this
+        manager's own request, the one its turn was in. (conversation, task) or Nones."""
         t = self.state.tasks.get(item.get("task_id") or "")
         if t is not None and t.requester == item.get("human"):
-            conv = self.state.conversations.get(t.conversation)
+            return self.state.conversations.get(t.conversation), t
+        if not item.get("task_id") and item.get("agent") == self.agent_id:
+            key = self.brain.asked_in.get(item.get("id"))
+            return (self.state.conversations.get(key) if key else None), None
+        return None, None
+
+    async def judge_asked(self, item, judge):
+        """The member's bible didn't settle a request (#133): the conversation it came from
+        is told why at its next turn, so the manager can act on it (explain, change the
+        request, or tell the member) instead of asking the same again."""
+        conv, _ = self._conv_of(item)
+        if conv is None:
+            return
+        about = item.get("about") or {}
+        task = f", task {item['task_id']}" if item.get("task_id") else ""
+        until = (f" (it times out at {judge['expires'][11:16]} UTC)"
+                 if judge.get("expires") else "")
+        note = (f"[lab] {_now()[11:16]} UTC: {item.get('agent')}'s request ("
+                f"{about.get('what') or item.get('tool')}{task}) wasn't settled by "
+                f"{item.get('human')}'s permission bible, so it's waiting for them in Lab "
+                f"Approvals{until}. Why: {judge.get('problem') or judge.get('reason')}")
+        conv.lab_notes = (conv.lab_notes + [note[:1500]])[-LAB_NOTES_MAX:]
+        self.state.save()
+
+    async def judge_context(self, item):
+        """What a request's judge reads besides the bible (#133): the task's full instruction
+        and the Slack conversation the request came from (`_conv_of`)."""
+        instruction = None
+        conv, t = self._conv_of(item)
+        if t is not None:
             try:
                 view = await asyncio.wait_for(self.workers.call(
                     t.worker, "task_status", {"task_id": t.task_id}), 8)
                 instruction = (view or {}).get("instruction")
             except Exception as e:
                 log.debug("task %s for a judge: %s", t.task_id, e)
-        elif not item.get("task_id") and item.get("agent") == self.agent_id:
-            key = self.brain.asked_in.get(item.get("id"))
-            conv = self.state.conversations.get(key) if key else None
         read = getattr(self.slack, "for_judge", None)
         lines = []
         if conv is not None and read is not None:
@@ -241,6 +266,10 @@ class Manager:
                 prompt = ("[lab] Meanwhile in this thread (guest turns):\n"
                           + "\n".join(conv.meanwhile) + "\n\n" + prompt)
                 conv.meanwhile = []
+                self.state.save()
+            if not ctx.guest and getattr(conv, "lab_notes", None):   # e.g. a bible unsettled
+                prompt = "\n".join(conv.lab_notes) + "\n\n" + prompt
+                conv.lab_notes = []
                 self.state.save()
             if dm_ts is not None:       # in turn order, so a DM is never marked seen early
                 prompt = await self._catch_up(conv, dm_ts) + prompt
@@ -407,7 +436,8 @@ async def serve(lab_path, agent_id, host=None, port=None):
         from . import judge as J
         judging = asyncio.create_task(J.loop(
             broker, stop, env={"CLAUDE_CODE_OAUTH_TOKEN": seat} if seat else {},
-            events=events, context=mgr.judge_context))
+            events=events, context=mgr.judge_context,
+            log_dir=os.path.join(state_root, "judgements"), asked=mgr.judge_asked))
     await stop.wait()
     if status_server is not None:
         status_server.should_exit = True

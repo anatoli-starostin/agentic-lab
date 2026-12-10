@@ -556,7 +556,17 @@ member decides everything.
   bible in force (same version), a clause that exists and says ALLOW (approve) or DENY
   (deny), its words quoted as they are, a scope within the clause's (`once` for long runs,
   or when there's nothing to grant). Anything else, or no answer in 90 s: the member is asked
-  as usual, told why the bible didn't settle it.
+  as usual, told why the bible didn't settle it (and, when its answer failed the check,
+  what it cited). Their timeout, if they set one, counts from then: the judging takes none
+  of their time.
+- **Why, for the agents.** When the member was asked, the agent's answer (denied, or no
+  answer in time) says why the bible didn't settle it, so its report carries the reason; and
+  the manager's conversation the request came from gets a `[lab]` note at its next turn
+  (`lab_notes`), so the manager can address it (explain, change the request, ask the member)
+  rather than file the same request again.
+- **Kept.** The judge's answer, as it came, is kept on the request (`judge.answer`), whatever
+  came of it. The manager keeps each judgement in full (system prompt, prompt with its
+  context, raw answer, outcome) in `<state>/judgements/<request>.json` for 30 days.
 - **Limits no bible lifts** (always the member's): another member's agent, credentials or
   the lab's configuration in what would run, a request too long to show in full.
 - **Lab Approvals** shows what was decided under the bible in one message per hour per
