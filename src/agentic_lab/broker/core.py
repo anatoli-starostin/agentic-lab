@@ -245,6 +245,9 @@ def _short(text, limit):
 _GIT = re.compile(r"(^|[\s;&|(`$])(git|gh)(\s|$)")
 
 
+WHY_CHARS = 600         # the agent's own description of a request, as shown
+
+
 def summary(tool, tool_input, violations=(), about=None):
     """A request in plain words, for the human deciding: `what` it would do, `why` (the
     agent's own description of it, when the tool has one), `blocked` (the hosts or paths the
@@ -288,7 +291,7 @@ def summary(tool, tool_input, violations=(), about=None):
                 "them from approved commands): its git or gh calls to GitHub will fail. To "
                 "let it reach GitHub, allow the host it needs instead: it then runs inside the "
                 "sandbox, with them.")
-    out = {"what": what, "why": _short(why, 200) if why else None, "note": note,
+    out = {"what": what, "why": _short(why, WHY_CHARS) if why else None, "note": note,
            "blocked": blocked[:5] or None,
            "task": _short(a.get("task"), 200) if a.get("task") else None,
            "progress": _short(a.get("progress"), 300) if a.get("progress") else None}

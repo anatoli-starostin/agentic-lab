@@ -143,7 +143,8 @@ class RunStore:
         except (OSError, ValueError):
             return None
 
-    def start(self, task_id, name, command, cwd=None, requester=None, policy=None):
+    def start(self, task_id, name, command, cwd=None, requester=None, policy=None,
+              description=None):
         """Start a run (already approved) for task `task_id` of member `requester` (from the
         task, never from the job), under `policy`: the agent's sandbox filesystem policy as
         its session has it (policy/sandbox.filesystem). Returns its view. Without a policy
@@ -158,7 +159,8 @@ class RunStore:
         logdir = safefs.makedirs(self.workdir, os.path.join("runs", f"{name}-{run_id}"))
         spec = {"id": run_id, "task": task_id, "requester": requester, "name": name,
                 "command": command, "cwd": cwd, "log": os.path.join(logdir, "log"),
-                "policy": policy, "created": _now()}
+                "policy": policy, "created": _now(),
+                **({"description": str(description)[:2000]} if description else {})}
         self._write(self._path(run_id), spec)
         os.makedirs(os.path.dirname(self._path(run_id, ".status")), mode=0o700, exist_ok=True)
         try:
