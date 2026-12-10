@@ -80,12 +80,24 @@ class Request:
     # task and its latest progress. The agent's words are its claim; `detail` is what runs
     about: dict | None = None
     # judged by its manager against the member's permission bible first (#133): {"state":
-    # "waiting" | "asked", "manager", "until", "version", "reason"}; asked: the member is
-    # asked as usual (the bible didn't settle it, or the manager didn't answer in time)
+    # "waiting" | "asked", "manager", "until", "version", "answer" (the judge's, as it came),
+    # and when asked: "reason" (for the member), "problem" (for the agents), "asked" (when)};
+    # asked: the member is asked as usual (the bible didn't settle it, or the manager didn't
+    # answer in time), their timeout counting from then
     judge: dict | None = None
 
     def view(self):
         return asdict(self)
+
+
+def _answer_record(answer):
+    """A judge's answer as it came (#133), kept on the request: its fields, cut to size."""
+    a = answer if isinstance(answer, dict) else {}
+    out = {k: str(a[k])[:1000] for k in ("decision", "quote", "scope", "reason")
+           if a.get(k) is not None}
+    if a.get("clause") is not None:
+        out["clause"] = str(a["clause"])[:20]
+    return out
 
 
 # ── what a request could be granted ──────────────────────────────────────────
@@ -566,6 +578,7 @@ class Broker:
                 self._judging.discard(rid)
                 return req
             self._judging.discard(rid)
+            req.judge = {**j, "answer": _answer_record(answer)}   # as it came, whatever next
             b = self.bible(manager, req.human)
             decision = str((answer or {}).get("decision") or "ask").lower()
             reason = str((answer or {}).get("reason") or "").strip()[:500]
@@ -589,7 +602,8 @@ class Broker:
                         clause["text"].split()).lower():
                     problem = f"its quote isn't the words of clause {clause['n']}"
             if problem:
-                self._ask_member(req, f"{manager} didn't decide it by your bible: {problem}")
+                self._ask_member(req, f"{manager} didn't decide it by your bible: {problem}",
+                                 problem)
                 notify = req
             else:
                 notify = self._apply_judgement(req, manager, decision, clause, b["version"],
@@ -644,8 +658,16 @@ class Broker:
                 out.append(r)
         return out
 
-    def _ask_member(self, req, reason):
-        req.judge = {**(req.judge or {}), "state": "asked", "reason": reason}
+    def _ask_member(self, req, reason, problem=None):
+        """The member decides it after all: told `reason`; `problem` is the same for the
+        agents (without "your bible"). Their timeout, if they have one, counts from now:
+        the judging took none of their time."""
+        t = now()
+        req.judge = {**(req.judge or {}), "state": "asked", "reason": reason,
+                     "problem": problem or reason, "asked": _iso(t)}
+        timeout = self.timeout_for(req.human)[0]
+        if req.expires and timeout:
+            req.expires = _iso(t + dt.timedelta(seconds=int(timeout)))
         self._save(req)
         self._judging.discard(req.id)
 
@@ -656,7 +678,8 @@ class Broker:
             for req in self._waiting():
                 j = req.judge or {}
                 if now() >= dt.datetime.fromisoformat(j["until"]):
-                    self._ask_member(req, f"{j.get('manager')} didn't decide it in time")
+                    self._ask_member(req, f"{j.get('manager')} didn't decide it in time",
+                                     "the manager didn't judge it in time")
                     out.append(req)
         for req in out:
             self._notify(req)

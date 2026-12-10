@@ -178,7 +178,7 @@ def app(broker: Broker, tokens: dict[str, str]):
         except (BrokerError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"state": req.state, "decision": req.decision,
-                             "judge": req.judge})
+                             "judge": req.judge, "expires": req.expires})
 
     async def overview(request: HttpRequest):
         agent = caller(request)

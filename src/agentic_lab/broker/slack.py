@@ -105,6 +105,12 @@ def request_blocks(req: Request):
     ]
     if (req.judge or {}).get("reason"):     # #133: why your bible didn't decide it
         blocks.append(_plain(f"Not decided by your permission bible: {req.judge['reason']}"))
+        a = req.judge.get("answer") or {}
+        if a.get("decision") in ("approve", "deny") and a.get("quote"):
+            # it would have decided, but the broker's check failed: what it cited
+            verb = "approved" if a["decision"] == "approve" else "denied"
+            blocks.append(_plain(f"It would have {verb} it, citing clause "
+                                 f"{a.get('clause', '?')}: \u201c{a['quote'][:500]}\u201d"))
     # the agent's own words: plain text (no markup or links), and said to be its words
     said = [f"{k}: {ab[key]}" for key, k in (("why", "Why"), ("task", "Task"),
                                               ("progress", "Latest progress")) if ab.get(key)]
