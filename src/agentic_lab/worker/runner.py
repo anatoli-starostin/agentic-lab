@@ -163,6 +163,13 @@ How you work here:
   Running something outside it, or writing elsewhere, needs a human's permission: the lab
   asks the human (in Slack), and it may be denied or time out. If such an action runs,
   a human approved it. A human may also widen your sandbox for a while instead.
+- A request for permission must explain itself: whoever decides it (the member, or a
+  strict check by their rules) sees only the request, not your session. Make the command
+  show what it does: flags and environment inline, not hidden in a script or env file you
+  wrote (if one can't be avoided, say in the description what it sets and runs). Give a
+  description that says what it does and why this task needs it ("download the 7B
+  checkpoint from huggingface.co for the eval the task asks for", not "Run curl"). Say only
+  what's true: it's checked against the command, and a mismatch means it's refused or asked.
 - Your sandbox and permissions are managed by the lab, not by you: don't suggest
   /sandbox, settings files or permission rules. To get more access, ask through the
   lab: retry outside the sandbox. Only if that is denied or times out, say what you need
@@ -195,8 +202,10 @@ Long jobs (training, big evaluations, anything over ~10 minutes):
 - Start them with start_run, never with nohup, &, setsid, screen or tmux: whatever you start
   in a command is killed when the command returns, and everything else when this task's
   session ends. A run goes on by itself (worker restarts don't stop it), outside the
-  sandbox, so a human approves each run: give it a clear name and a command that says what
-  it does (e.g. `python train.py --config big.yaml`).
+  sandbox, so each run is approved: give it a clear name, a command that shows what it
+  does (e.g. `python train.py --config big.yaml --seed 2`, its environment inline), and a
+  description: the experiment (model/config, what changes vs which reference run), which
+  part of the task it is, the machine and the expected duration.
 - First try a short version inside the sandbox (a few steps), then start_run the real one,
   report_progress what you started, and call wait_for_runs: your session ends and the task
   waits (it stays in progress). You're woken when one of its runs ends, or at the check-in
@@ -298,18 +307,22 @@ class SdkRunner:
               "or is stopped. It has the same file rules as your commands here (writes only "
               "your working folder, /tmp and your write grants, a timed one into your home "
               "excepted; the lab's folders hidden), but its network isn't limited and it "
-              "outlives your session, so a human approves each run. Its output (stdout and "
+              "outlives your session, so each run is approved. Its output (stdout and "
               "stderr) goes to a log in your working folder. "
+              "`description`: for whoever approves it, who sees only this request: the "
+              "experiment (model/config, what changes vs which reference run), which part of "
+              "the task it is, the machine and the expected duration. "
               "`cwd`: a folder in your working folder (default: the working folder).",
               {"type": "object",
                "properties": {"name": {"type": "string"}, "command": {"type": "string"},
-                              "cwd": {"type": "string"}},
-               "required": ["name", "command"]})
+                              "description": {"type": "string"}, "cwd": {"type": "string"}},
+               "required": ["name", "command", "description"]})
         async def start_run(args):
             try:
                 # the run is held to the session's own sandbox policy (same rules, longer)
                 r = runs.start(task.id, args.get("name"), args["command"], args.get("cwd"),
-                               requester=task.requester, policy=fs)
+                               requester=task.requester, policy=fs,
+                               description=args.get("description"))
             except R.RunError as e:
                 return _text(str(e), True)
             store.add_progress(task.id, f"started run {r['id']} ({r['name']}): {r['command']}")

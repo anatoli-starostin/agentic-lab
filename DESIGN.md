@@ -564,6 +564,12 @@ member decides everything.
   the manager's conversation the request came from gets a `[lab]` note at its next turn
   (`lab_notes`), so the manager can address it (explain, change the request, ask the member)
   rather than file the same request again.
+- **Requests explain themselves.** Whoever decides a request sees only it, so agents are told
+  to make a command show what it does (flags and environment inline, no script or env file
+  hiding it) and to describe what it does and why the task needs it; `start_run` requires a
+  `description` (the experiment: model/config, what changes vs which reference run; the
+  part of the task; machine; duration), shown as the agent's reason (up to 600 characters)
+  and kept on the run. It's the agent's claim: the judge checks it against the command.
 - **Kept.** The judge's answer, as it came, is kept on the request (`judge.answer`), whatever
   came of it. The manager keeps each judgement in full (system prompt, prompt with its
   context, raw answer, outcome) in `<state>/judgements/<request>.json` for 30 days.
