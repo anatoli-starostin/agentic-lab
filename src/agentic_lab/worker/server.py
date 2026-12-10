@@ -440,8 +440,10 @@ def default_health(agent_id, store):
             # every process on the GPUs, the lab's or anyone's: a machine with one is busy
             procs = [{"pid": _num(r[0]), "name": os.path.basename(r[1]), "mem_mb": _num(r[2])}
                      for r in _rows(_smi("--query-compute-apps=pid,process_name,used_memory"))]
-        except (OSError, subprocess.SubprocessError):
-            gpu = "nvidia-smi failed"
+        except (OSError, subprocess.SubprocessError, SmiError) as e:
+            # e.g. "Driver/library version mismatch" after a driver upgrade: said, not raised
+            gpu = f"nvidia-smi failed: {e}" if isinstance(e, SmiError) else "nvidia-smi failed"
+            gpus, procs = None, None
     disk = shutil.disk_usage(os.path.expanduser("~"))
     return {"agent": agent_id, "host": platform.node(), "tasks": counts, "gpu": gpu,
             "gpus": gpus, "gpu_processes": procs, "disk_free_gb": round(disk.free / 1e9, 1),
@@ -465,9 +467,17 @@ def keep_awake(path=KEEP_AWAKE):
     return [{"user": r[0], "note": r[1].strip() if len(r) > 1 else ""} for r in rows]
 
 
+class SmiError(Exception):
+    pass
+
+
 def _smi(query):
-    return subprocess.run(["nvidia-smi", query, "--format=csv,noheader,nounits"],
-                          capture_output=True, text=True, timeout=10).stdout.strip()
+    r = subprocess.run(["nvidia-smi", query, "--format=csv,noheader,nounits"],
+                       capture_output=True, text=True, timeout=10)
+    if r.returncode != 0:
+        msg = (r.stdout.strip() or r.stderr.strip() or f"exit {r.returncode}").splitlines()[0]
+        raise SmiError(msg[:200])
+    return r.stdout.strip()
 
 
 def _rows(csv_text):
