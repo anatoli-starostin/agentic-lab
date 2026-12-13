@@ -31,6 +31,7 @@ REGISTER_PAUSE_MAX_S = 600      # retries back off up to this
 QUIET_NOTICE_S = 120            # a worker unreachable this long is said in the conversation
 STALL_S = 15 * 60               # watchdog: no news from a task this long, its manager looks
 CHECKIN_AFTER = (15 * 60, 30 * 60, 60 * 60)     # then again after these, while nothing moves
+CANCEL_AFTER_S = 60 * 60        # a watchdog turn may cancel a task only once it's this quiet
 _checking = set()               # task ids whose watchdog turn is running
 
 
@@ -95,8 +96,19 @@ def stalled(t, view, st, total, now=None):
     return None
 
 
-def checkin_prompt(task, view, why):
+def quiet_since(t):
+    """Since when the watchdog has had no news from `t` (time.time()): its log's last change
+    for a task waiting on runs, else the last progress line or state change seen."""
+    try:
+        return float(t.quiet_log) if t.state == "waiting" and t.quiet_log else t.quiet_since
+    except ValueError:
+        return t.quiet_since
+
+
+def checkin_prompt(task, view, why, now=None):
     """The turn the watchdog gives the manager about a task that looks stuck."""
+    now = time.time() if now is None else now
+    quiet = int((now - quiet_since(task)) // 60)
     lines = [f"[lab] Watchdog: task {task.task_id} on {task.worker} (for {task.requester}) "
              f"is {view.get('state')}, and {why}."]
     prog = view.get("progress") or []
@@ -112,17 +124,31 @@ def checkin_prompt(task, view, why):
             lines.append(f"Run {r.get('id')} ({r.get('name')}), {r.get('state')} since "
                          f"{r.get('started')}, log last changed {r.get('log_updated')}:\n"
                          + tail)
-    lines.append("Look into it (task_status, task_result). If it's fine (a long step, a slow "
-                 "phase, a run that logs rarely), reply exactly <silent>. If it's stuck, act: "
-                 "note_to_task to unstick the worker, or cancel_task and submit it again, "
-                 "within what the member asked for. Tell the member only if they need to "
-                 "know or decide something, in a line or two.")
+    can_cancel = quiet * 60 >= CANCEL_AFTER_S
+    lines.append(
+        "Look into it (task_status, task_result). Being quiet isn't being stuck: a long step, "
+        "a slow phase (loading data, compiling, evaluating) or a run that logs rarely is "
+        "fine; then reply exactly <silent>. If it does look stuck, first nudge it: "
+        "note_to_task asking the worker what it's doing, to report progress (report_progress) "
+        "at least every 10 minutes, and to log more. "
+        + ("Cancelling is not possible yet: a watchdog turn may cancel only a task quiet for "
+           f"{CANCEL_AFTER_S // 60} min or more (this one: {quiet} min)."
+           if not can_cancel else
+           f"It has been quiet for {quiet} min, so you may cancel it (cancel_task) if it's "
+           "clearly stuck (no log growth, no answer to your note). If you do, prepare the "
+           "next try before submitting it again: the same work, plus instructions that "
+           "make it observable: report progress at each phase and at least every 10 "
+           "minutes, log enough to see where it is, put timeouts on commands that could "
+           "hang, run anything longer than a few minutes as a long run (start_run) with its "
+           "own log, and say what went wrong last time.")
+        + " Within what the member asked for. Tell the member only what they need to know "
+        "or decide, in a line or two (always if you cancelled).")
     return "\n".join(lines)
 
 
 async def _checkin(state, checkin, conv, t, view, why):
     try:
-        await checkin(conv, t, view, why)
+        await checkin(conv, t, view, why, quiet_since(t))
     except Exception:
         log.exception("watchdog turn for %s failed", t.task_id)
     finally:
@@ -135,8 +161,9 @@ async def check_once(state, workers, post, finished, mention=lambda human: human
     hands a finished task to the agent; `mention(human)` renders a human for Slack;
     `register(task)` registers a task with the broker (retried until it works).
     `background`: run each wrap-up (a whole agent turn) on its own, so a long one never
-    holds up the other tasks' progress. `checkin(conv, task, view, why)`: the manager's turn
-    about a task that looks stuck (the watchdog, `stalled`)."""
+    holds up the other tasks' progress. `checkin(conv, task, view, why, since)`: the
+    manager's turn about a task that looks stuck (the watchdog, `stalled`), quiet since
+    `since`."""
     for t in state.open_tasks():
         if t.task_id in _wrapping or t.wrapup_next > time.time():
             continue

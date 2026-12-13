@@ -229,9 +229,13 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   said, and a turn for the wrap-up when it ends. **Watchdog**: a task running with no new
   progress line for 15 min, or waiting on long runs whose logs have all stopped growing for
   15 min (the run view's `log_updated`), gets its manager a turn with what's known (latest
-  progress, the runs' log tails): it leaves it (`<silent>`), nudges the worker
-  (`note_to_task`) or cancels and redoes it, and tells the member only what they need. Again
-  after 15, 30, then every 60 min while nothing moves; anything moving starts it over.
+  progress, the runs' log tails): quiet isn't stuck, so it leaves it (`<silent>`) or first
+  nudges the worker (`note_to_task`: what are you doing, report progress, log more). A
+  watchdog turn can't cancel the task before it has been quiet 60 min (`cancel_guard`, in
+  code); after that, a cancel comes with a prepared next try (the same work, plus progress
+  reports every 10 min, more logging, timeouts, long work as long runs, what went wrong)
+  and a line to the member. Again after 15, 30, then every 60 min while nothing moves;
+  anything moving starts it over.
 - Attached to a human **for tokens**; **access** `dedicated` (its member gets everything;
   other members are **guests**) or `shared` (every member gets everything, with a
   separate memory per member, enforced in code).

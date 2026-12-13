@@ -73,8 +73,9 @@ def test_the_manager_gets_a_turn_then_fewer(tmp_path, monkeypatch):
     async def post(c, text):
         posts.append(text)
 
-    async def checkin(conv, task, view, why):
+    async def checkin(conv, task, view, why, since):
         turns.append((clock[0], why))
+        assert since == T0
         assert "[lab] Watchdog: task t-1" in F.checkin_prompt(task, view, why)
 
     def tick(minutes):
@@ -92,9 +93,43 @@ def test_the_manager_gets_a_turn_then_fewer(tmp_path, monkeypatch):
 
 
 def test_the_prompt_shows_the_runs_log():
-    t = type("T", (), {"task_id": "t-1", "worker": "w", "requester": "alice"})()
-    p = F.checkin_prompt(t, run_view("waiting", T0), "its long run's log hasn't grown")
+    t = type("T", (), {"task_id": "t-1", "worker": "w", "requester": "alice",
+                       "state": "waiting", "quiet_log": f"{T0:.0f}", "quiet_since": T0})()
+    p = F.checkin_prompt(t, run_view("waiting", T0), "its long run's log hasn't grown",
+                         now=T0 + 20 * 60)
     assert "Run r-1 (big), running" in p and "step 200" in p and "<silent>" in p
+    assert "Being quiet isn't being stuck" in p and "note_to_task" in p
+    assert "Cancelling is not possible yet" in p and "(this one: 20 min)" in p
+    p = F.checkin_prompt(t, run_view("waiting", T0), "x", now=T0 + 70 * 60)
+    assert "quiet for 70 min, so you may cancel it" in p
+    assert "prepare the next try" in p and "timeouts on commands" in p
+
+
+def test_a_watchdog_turn_cant_cancel_a_task_quiet_under_an_hour(tmp_path, monkeypatch):
+    import asyncio as aio
+    from types import SimpleNamespace
+    from agentic_lab.manager import service as S
+    m = S.Manager.__new__(S.Manager)
+    conv = SimpleNamespace(key="C1/1.0", channel="C1")
+    tried = []
+
+    async def turn(c, requester, private, prompt):
+        tried.append(m.cancel_guard(c, "t-1"))
+        tried.append(m.cancel_guard(c, "t-2"))           # not the watched task
+        return "<silent>"
+    m._turn = turn
+    t = SimpleNamespace(task_id="t-1", worker="w", requester="alice", state="running",
+                        quiet_log="", quiet_since=T0)
+    clock = [T0 + 20 * 60]
+    monkeypatch.setattr(S.time, "time", lambda: clock[0])
+    monkeypatch.setattr(F.time, "time", lambda: clock[0])
+    aio.run(m.checkin(conv, t, {"state": "running"}, "quiet", since=T0))
+    assert tried[0].startswith("not yet: it has been quiet 20 min") and tried[1] is None
+    clock[0] = T0 + 61 * 60
+    aio.run(m.checkin(conv, t, {"state": "running"}, "quiet", since=T0))
+    assert tried[2] is None                                  # an hour: it may
+    assert m.cancel_guard(conv, "t-1") is None               # outside a watchdog turn: always
+
 
 
 def test_a_runs_view_says_when_its_log_changed(tmp_path):
