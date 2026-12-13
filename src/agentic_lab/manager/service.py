@@ -140,8 +140,28 @@ class Manager:
         read = getattr(self.slack, "for_judge", None)
         lines = []
         if conv is not None and read is not None:
-            lines = await read(conv.channel, conv.thread_ts, f"{time.time():.6f}")
-        return {"instruction": instruction, "conversation": lines}
+            lines = await read(conv.channel, conv.thread_ts, f"{time.time():.6f}",
+                               member=item.get("human"))
+        return {"instruction": instruction, "conversation": lines,
+                "facts": self.member_facts(item.get("human"))}
+
+    def member_facts(self, member):
+        """The lab's facts about `member` for a judge (#133): their machines (the hosts of
+        their own workers, shared VMs aside) and the shared VMs they hold now (the
+        secretary's last word). From lab.yaml and the secretary, never from an agent."""
+        lab = getattr(self, "lab", None)
+        if lab is None or not member:
+            return {}
+        machines = []
+        for w, a in lab.agents.items():
+            host = a.get("host")
+            if (a.get("role") == "worker" and a.get("human") == member and host
+                    and a.get("access", "dedicated") == "dedicated"
+                    and not lab.pool_of(host) and host not in machines):
+                machines.append(host)
+        held = [r.get("host") for r in (getattr(self, "pool", None) or {}).get("rows") or []
+                if r.get("member") == member and r.get("host")]
+        return {"machines": machines, "shared_vms": held}
 
     def activity(self):
         """What the secretary judges this manager's idleness by (#70): when it started, its

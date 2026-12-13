@@ -702,7 +702,7 @@ def _manager(tasks=None, convs=None, asked_in=None, instruction="train it"):
     read = []
 
     class Slack:
-        async def for_judge(self, channel, thread_ts, before):
+        async def for_judge(self, channel, thread_ts, before, member=None):
             read.append((channel, thread_ts))
             return [f"[alice]: in {channel}"]
 
@@ -726,7 +726,7 @@ def test_the_manager_finds_a_task_requests_conversation_and_instruction():
     m, read = _manager(tasks={"t-1": ("w1", "C1/111.1", "alice")}, convs=["C1/111.1"])
     ctx = asyncio.run(m.judge_context({"id": "r-1", "task_id": "t-1", "human": "alice",
                                        "agent": "w1"}))
-    assert ctx == {"instruction": "train it", "conversation": ["[alice]: in C1"]}
+    assert ctx == {"instruction": "train it", "conversation": ["[alice]: in C1"], "facts": {}}
     assert read == [("C1", "111.1")]
 
 
@@ -734,7 +734,7 @@ def test_the_manager_finds_its_own_requests_conversation():
     m, read = _manager(convs=["D9"], asked_in={"r-2": "D9"})
     ctx = asyncio.run(m.judge_context({"id": "r-2", "task_id": None, "human": "alice",
                                        "agent": "mgr-alice"}))
-    assert ctx == {"instruction": None, "conversation": ["[alice]: in D9"]}
+    assert ctx == {"instruction": None, "conversation": ["[alice]: in D9"], "facts": {}}
     assert read == [("D9", None)]
 
 
@@ -744,7 +744,7 @@ def test_no_context_for_what_it_cant_tie_to_the_members_conversation():
                  {"id": "r", "task_id": "t-9", "human": "alice", "agent": "w1"},  # unknown
                  {"id": "r", "task_id": None, "human": "alice", "agent": "mgr-alice"}):
         assert asyncio.run(m.judge_context(item)) == {"instruction": None,
-                                                     "conversation": []}
+                                                     "conversation": [], "facts": {}}
     assert read == []
 
 

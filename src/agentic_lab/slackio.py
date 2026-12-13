@@ -46,7 +46,9 @@ CHANNEL_RECENT = 10             # mentioned at a channel's top level: its last m
 CHANNEL_RECENT_HOURS = 24       # ...of the past day
 CHANNEL_CHARS = 1500            # read_channel: each message cut to this length
 JUDGE_MESSAGES = 30             # a request's judge reads its conversation's last messages
-JUDGE_CHARS = 1500              # (and a thread's first), each cut to this length
+JUDGE_CHARS = 1500              # (and a thread's first), each cut to this length,
+JUDGE_MEMBER_HOURS = 24         # and every message of its member of the past day there
+JUDGE_MEMBER_MAX = 60           # (their latest this many): what they asked never scrolls out
 
 
 def _size(n):
@@ -204,16 +206,19 @@ class SlackIO:
                      + lines[-DM_CATCHUP_MAX:])
         return lines
 
-    async def for_judge(self, channel, thread_ts, before_ts):
+    async def for_judge(self, channel, thread_ts, before_ts, member=None):
         """The conversation an approval request came from, for its judge (#133): who said
         what, oldest first, a lab member by their lab id and this manager as `manager`. A
-        thread: its first message and its last JUDGE_MESSAGES; a DM: its last ones. [] if
-        Slack fails."""
+        thread: its first message, its last JUDGE_MESSAGES and, in between, every message
+        of `member` (the request's) of the past JUDGE_MEMBER_HOURS: what they asked for
+        stays in view however busy the thread is. A DM: the same without a first. Gaps are
+        marked "[... n messages skipped ...]". [] if Slack fails."""
         msgs = []
+        since = float(before_ts) - JUDGE_MEMBER_HOURS * 3600
         try:
             if thread_ts is None:
                 r = await self.web.conversations_history(channel=channel, latest=before_ts,
-                                                         limit=JUDGE_MESSAGES)
+                                                         oldest=f"{since:.6f}", limit=200)
                 msgs = r.get("messages", [])
             else:
                 cursor = None
@@ -231,16 +236,20 @@ class SlackIO:
         msgs = sorted((m for m in msgs if float(m.get("ts", 0)) < float(before_ts)
                        and m.get("subtype") in (None, "file_share", "bot_message")),
                       key=lambda m: float(m["ts"]))
-        skipped = 0
-        if len(msgs) > JUDGE_MESSAGES + 1 and thread_ts is not None:
-            skipped = len(msgs) - JUDGE_MESSAGES - 1
-            msgs = msgs[:1] + msgs[-JUDGE_MESSAGES:]
-        else:
-            msgs = msgs[-JUDGE_MESSAGES:]
-        lines = []
-        for i, m in enumerate(msgs):
-            if skipped and i == 1:
-                lines.append(f"[... {skipped} messages skipped ...]")
+        uid = next((u for u, h in self.members.items() if h == member), None) \
+            if member else None
+        theirs = [i for i, m in enumerate(msgs) if uid and m.get("user") == uid
+                  and not m.get("bot_id") and float(m["ts"]) >= since]
+        keep = set(range(max(0, len(msgs) - JUDGE_MESSAGES), len(msgs)))
+        keep |= set(theirs[-JUDGE_MEMBER_MAX:])
+        if thread_ts is not None and msgs:
+            keep.add(0)
+        lines, last = [], -1
+        for i in sorted(keep):
+            if i - last > 1 and (last >= 0 or thread_ts is not None):
+                lines.append(f"[... {i - last - 1} messages skipped ...]")
+            last = i
+            m = msgs[i]
             if m.get("user") == self.me:
                 who = "manager"
             elif m.get("user") in self.members and not m.get("bot_id"):
