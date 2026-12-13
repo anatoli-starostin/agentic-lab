@@ -90,17 +90,15 @@ def bible_blocks(req: Request):
     return blocks
 
 
-def request_blocks(req: Request):
-    """The DM for a pending request: everything it would allow, shown literally."""
-    if req.tool == BIBLE_TOOL:
-        return bible_blocks(req)
-    until = (dt.datetime.fromisoformat(req.expires).strftime("%H:%M UTC")
-             if req.expires else None)          # None: no timeout, it waits for you
+def _details(req: Request, pending=True):
+    """What a request is: who wants what and why, the judge's reason, exactly what it would
+    run. The same once it is decided (past tense), so the message stays informative."""
     task = f" (task `{req.task_id}`)" if req.task_id else ""
     ab = req.about or summary(req.tool, {}, req.violations)   # one filed before #126
+    wants = "wants" if pending else "wanted"
     blocks = [
         {"type": "section", "text": {"type": "mrkdwn",
-         "text": f"*{req.agent}* wants to *{_escape(_bare(ab.get('what') or 'act'))}*{task}"
+         "text": f"*{req.agent}* {wants} to *{_escape(_bare(ab.get('what') or 'act'))}*{task}"
                  + "." + (f" Its sandbox doesn't allow {_escape(', '.join(ab['blocked']))}."
                           if ab.get("blocked") else "")}},
     ]
@@ -121,12 +119,23 @@ def request_blocks(req: Request):
                        "text": "In the agent's own words. What would actually run is below."}]})
     if ab.get("note"):              # the lab's own words
         blocks.append(_plain("Note: " + ab["note"]))
-    blocks += [_plain("Exactly what it would do:"), *_literal(req.detail)]
-    shown_in_full = TRUNCATED not in req.detail
+    blocks += [_plain("Exactly what it would do:" if pending else "Exactly what it asked to do:"),
+               *_literal(req.detail)]
     if req.violations:
         blocks.append(_plain("Sandbox refused: " + "; ".join(req.violations)))
     if req.context:
         blocks.append(_plain(f"Note from the manager: {req.context}"))
+    return blocks
+
+
+def request_blocks(req: Request):
+    """The DM for a pending request: everything it would allow, shown literally."""
+    if req.tool == BIBLE_TOOL:
+        return bible_blocks(req)
+    until = (dt.datetime.fromisoformat(req.expires).strftime("%H:%M UTC")
+             if req.expires else None)          # None: no timeout, it waits for you
+    blocks = _details(req)
+    shown_in_full = TRUNCATED not in req.detail
     if req.options and shown_in_full:
         blocks.append(_plain("Allowing it for a while grants all of these:\n"
                              + "\n".join(f"• {_grant_text([o])}" for o in req.options)))
@@ -179,9 +188,8 @@ def decided_blocks(req: Request):
     if action in ("hour", "task") and d.get("grants"):
         line += f": {_grant_text(d['grants'])}"
     by = f" by {d['by']}" if d.get("by") else ""
-    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": f"*{req.agent}*:"}},
-              *_literal(req.detail[:1500] + ("…" if len(req.detail) > 1500 else "")),
-              _plain(f"{line}{by}")]
+    # the whole request stays, with the decision in place of the buttons
+    blocks = [*_details(req, pending=False), {"type": "divider"}, _plain(f"{line}{by}")]
     if d.get("note"):
         blocks.append(_plain(d["note"][:500]))
     return blocks

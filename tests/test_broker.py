@@ -385,3 +385,28 @@ def test_every_grant_is_listed():
     labels = [e["text"]["text"] for b in request_blocks(r) if b["type"] == "actions"
               for e in b["elements"]]
     assert "Allow these 6 · 1 hour" in labels
+
+
+def test_a_decided_request_keeps_what_it_was():
+    """Seen live: once answered, a request in Lab Approvals showed only the agent's name,
+    a cut-off command and the decision; what it wanted, why, and the judge's reason were
+    gone, so the message was useless to look back at."""
+    r = C.Request(id="r-1", agent="worker-a", task_id="t-1", human="alice", tool="Bash",
+                  detail="curl -o d.tgz https://example.org/d.tgz\n" + "x" * 2000,
+                  violations=["network: example.org"], options=[], created="x", expires=None,
+                  context="the member asked for this dataset",
+                  about={"what": "download the dataset", "why": "the eval needs it",
+                         "task": "evaluate the model"},
+                  judge={"reason": "no clause for example.org"})
+    pending = _texts(request_blocks(r))
+    r.state = C.DECIDED
+    r.decision = {"action": "once", "by": "alice", "note": None}
+    done = _texts(decided_blocks(r))
+    assert "*worker-a* wanted to *download the dataset* (task `t-1`)." in done
+    for kept in ("Why: the eval needs it", "Task: evaluate the model",
+                 "Not decided by your permission bible: no clause for example.org",
+                 "Sandbox refused: network: example.org",
+                 "Note from the manager: the member asked for this dataset",
+                 "x" * 2000):                                  # the command in full
+        assert kept in pending and kept in done
+    assert "✅ allowed once by alice" in done and "Run once" not in done
