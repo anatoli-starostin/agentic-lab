@@ -83,3 +83,42 @@ def test_lab_yaml_checks_the_default():
     assert [i.message for i in registry.check(lab) if i.where == "default_bible"] == [
         "has no clauses: leave it out instead"]
     assert BB.parse(DEFAULT)[1]["auto"] is True
+
+
+def test_read_bible_tells_the_manager_how_to_go_back_to_the_default(tmp_path):
+    """Seen live: a member asked their manager to go back to the lab's default; its own
+    bible was in force, read_bible didn't mention the default, and the manager said it
+    couldn't."""
+    from test_permission_bible import manager_tools, run
+
+    b = broker(tmp_path)
+    p = b.propose_bible("mgr-alice", "alice", "1. ALLOW (once): network access to arxiv.org.")
+    b.decide(p.id, "once", "U-ALICE")
+
+    class Fake:
+        async def bible(self, member):
+            return {**b.bible("mgr-alice", member), "on": True,
+                    "lab_default": bool(b.default_bible)}
+
+        async def propose_bible(self, member, text, why=None, default=False):
+            return b.propose_bible("mgr-alice", member, text, why, default=default).view()
+    t = manager_tools(Fake())
+    out = run(t["read_bible"], {})["content"][0]["text"]
+    assert out.startswith("Permission bible v1") and "arxiv.org" in out
+    assert "propose_bible with default: true and no text" in out
+    r = run(t["propose_bible"], {"default": True, "why": "go back"})["content"][0]["text"]
+    assert "Proposed as v2" in r
+    b.decide(b.pending("alice")[0].id, "once", "U-ALICE")
+    out = run(t["read_bible"], {})["content"][0]["text"]
+    assert out.startswith("The lab's default permission bible (v2: they chose the lab's "
+                          "default, approved by alice")
+    assert "pypi.org" in out and "propose_bible with default" not in out
+    # no lab default: nothing said about one
+    b0 = C.Broker(tmp_path / "none", HUMANS, AGENTS2)
+    b0.decide(b0.propose_bible("mgr-alice", "alice", "1. ALLOW (once): x y z.").id, "once",
+              "U-ALICE")
+
+    class Fake0(Fake):
+        async def bible(self, member):
+            return {**b0.bible("mgr-alice", member), "on": True, "lab_default": False}
+    assert "default" not in run(manager_tools(Fake0())["read_bible"], {})["content"][0]["text"]

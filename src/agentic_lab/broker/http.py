@@ -158,7 +158,8 @@ def app(broker: Broker, tokens: dict[str, str]):
             from ..policy import bible as BB
             b = broker.bible(mgr, member)
             return JSONResponse({**b, "clauses": BB.parse(b["text"]),
-                                 "on": broker.bible_on(member)})
+                                 "on": broker.bible_on(member),
+                                 "lab_default": bool(broker.default_bible)})
         except (BrokerError, KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 

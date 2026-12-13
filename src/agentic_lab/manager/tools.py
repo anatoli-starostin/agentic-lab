@@ -418,14 +418,21 @@ def build(ctx):
               "this lab yet (an admin does that in lab.yaml): it isn't applied, and they "
               "can't change it yet.")
         if b.get("default"):
-            return _text("The lab's default permission bible (lab.yaml; version 0: the "
-                         "member hasn't approved one of their own, and a change you propose "
-                         "becomes their v1):" + on + "\n\n" + str(b.get("text")))
+            how = (f"v{b['version']}: they chose the lab's default, approved by "
+                   f"{b.get('approved_by')} at {b.get('at')}, and follow lab.yaml's changes "
+                   "to it" if b.get("version") else
+                   "version 0: the member hasn't approved one of their own")
+            return _text(f"The lab's default permission bible ({how}; a change you propose "
+                         f"becomes their own next version):{on}\n\n{b.get('text')}")
+        back = ("\n\nThe lab also has a default bible (lab.yaml). If the member wants to go "
+                "back to it (\"the lab's default bible\"), call propose_bible with default: "
+                "true and no text; it goes to them to approve like any change, and read_bible "
+                "shows it once in force." if b.get("lab_default") else "")
         if not b.get("version"):
             return _text("No permission bible yet (version 0): the member decides every "
-                         "request themselves." + on)
+                         "request themselves." + on + back)
         return _text(f"Permission bible v{b['version']}, approved by {b.get('approved_by')} "
-                     f"at {b.get('at')}:{on}\n\n{b.get('text')}")
+                     f"at {b.get('at')}:{on}\n\n{b.get('text')}" + back)
 
     @tool("propose_bible", "Propose a new version of the member's permission bible, when "
           "they ask you to change it: `text` is the WHOLE new bible (not just the change), "
