@@ -134,12 +134,28 @@ def test_the_managers_conversation_is_told_it_wasnt_run(lab, tmp_path):
 
     from test_judge_feedback import _manager
     m, state = _manager(tmp_path)
+    turns, posts = [], []
+
+    async def turn(conv, member, private, prompt):
+        turns.append((conv.key, member, prompt))
+        return "Ran the 4K screen first, as you planned."
+
+    async def post(conv, text):
+        posts.append(text)
+    m._turn, m.post = turn, post
     item = {"id": r.id, "agent": "worker-a", "task_id": "t-1", "human": "alice",
             "tool": "Bash", "about": {"what": "fetch a file"}}
-    asyncio.run(m.judge_asked(item, {**told[0]}))
-    note, = state.conversations["C1/1.1"].lab_notes
-    assert "alice's requests are in auto mode, so it wasn't run" in note
-    assert note.endswith("Why: another host")
+
+    async def go():
+        await m.judge_asked(item, {**told[0]})
+        await asyncio.sleep(0.05)               # the turn runs in the background
+    asyncio.run(go())
+    (key, member, prompt), = turns              # a turn now, not a note for later
+    assert key == "C1/1.1" and member == "alice"
+    assert "alice's requests are in auto mode, so it wasn't run" in prompt
+    assert "Why: another host" in prompt and "Auto mode: the member isn't waiting" in prompt
+    assert posts == ["Ran the 4K screen first, as you planned."]
+    assert state.conversations["C1/1.1"].lab_notes == []
 
 
 def _secretary(events=None):

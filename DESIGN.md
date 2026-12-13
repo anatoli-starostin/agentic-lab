@@ -579,8 +579,9 @@ continuations, `#` notes. Empty: the member decides everything.
   or until a time (secretary tool `auto_mode`; their manager asks the secretary for them,
   and they're told). In auto mode a request the bible doesn't settle (the judge asks, its
   answer fails the check, or it's too slow) is closed at once (`auto`), not asked: the agent
-  is told why and to do it a way the bible covers or report it, the manager's conversation
-  gets a `[lab]` note, Lab Approvals lists it in the hourly message. Clauses marked `auto`
+  is told why and to do it a way the bible covers or report it, the manager gets a turn at
+  once in the conversation it came from (to rework it within the bible, or leave it for the
+  member), Lab Approvals lists it in the hourly message. Clauses marked `auto`
   hold only then (checked by the broker). Requests beyond any bible still go to the member.
 - **Why, for the agents.** When the member was asked, the agent's answer (denied, or no
   answer in time) says why the bible didn't settle it, so its report carries the reason; and

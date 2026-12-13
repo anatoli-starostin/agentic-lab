@@ -125,8 +125,30 @@ class Manager:
                 f"{about.get('what') or item.get('tool')}{task}) wasn't settled by "
                 f"{item.get('human')}'s permission bible, so {where}. Why: "
                 f"{judge.get('problem') or judge.get('reason')}")
+        if judge.get("auto"):       # nobody else will come by: a turn now, not the next one
+            task = asyncio.create_task(self._auto_turn(conv, item.get("human"), note))
+            self._background = getattr(self, "_background", set())
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+            return
         conv.lab_notes = (conv.lab_notes + [note[:1500]])[-LAB_NOTES_MAX:]
         self.state.save()
+
+    async def _auto_turn(self, conv, member, note):
+        """In auto mode a request the bible didn't settle wasn't run, and nobody waits for
+        the member: the manager gets a turn at once to rework it within their bible (or
+        leave it for them), rather than at the conversation's next turn."""
+        try:
+            private = conv.channel.startswith("D")
+            reply = await self._turn(conv, member, private, note + (
+                "\n\nAuto mode: the member isn't waiting on this. If the work can go on in a "
+                "way their bible covers (e.g. the step of their plan it skipped), have the "
+                "worker do that now (note_to_task, or a new task); otherwise leave it for "
+                "them. Say in a line what you did, or reply exactly <silent>."))
+            if reply and reply.strip() != SILENT:
+                await self.post(conv, reply)
+        except Exception:
+            log.exception("auto mode turn in %s failed", conv.key)
 
     async def judge_context(self, item):
         """What a request's judge reads besides the bible (#133): the task's full instruction
