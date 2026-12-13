@@ -145,8 +145,17 @@ class Manager:
         if conv is not None and read is not None:
             lines = await read(conv.channel, conv.thread_ts, f"{time.time():.6f}",
                                member=item.get("human"))
-        return {"instruction": instruction, "conversation": lines,
-                "facts": self.member_facts(item.get("human"))}
+        facts = self.member_facts(item.get("human"))
+        try:                # the GitHub repositories it touches, from GitHub (repos.py)
+            from . import repos
+            found = await repos.facts(" ".join(
+                [str(item.get("detail") or "")]
+                + [str(o.get("value")) for o in item.get("options") or []]))
+            if found:
+                facts = {**facts, "github": found}
+        except Exception as e:
+            log.debug("GitHub facts for %s: %s", item.get("id"), e)
+        return {"instruction": instruction, "conversation": lines, "facts": facts}
 
     def member_facts(self, member):
         """The lab's facts about `member` for a judge (#133): their machines (the hosts of

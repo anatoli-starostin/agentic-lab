@@ -557,7 +557,10 @@ continuations, `#` notes. Empty: the member decides everything.
   what: its first message, its latest 30 and every message of the member of the past day,
   so what they asked for never scrolls out; trimmed others first), the task's full
   instruction, and the **lab's facts** about the member (from lab.yaml and the secretary,
-  never an agent): their machines, the shared VMs they hold now, whether auto mode is on.
+  never an agent): their machines, the shared VMs they hold now, whether auto mode is on,
+  and GitHub's own data on the repositories the request names (`manager/repos.py`: stars,
+  forks, archived, created, last push; public API, cached an hour), so a clause can ask for
+  a popular, maintained project.
   The context only helps read the bible ("for a task I asked for", "on one of my
   machines"); it never permits anything by itself (a "go ahead" in the thread counts only if
   a clause says so; the manager's words count only where a clause leaves it a choice). The
