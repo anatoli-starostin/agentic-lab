@@ -47,9 +47,9 @@ You also get the context: the conversation the request came from (each message m
 who wrote it: the member by their id, "manager" for the member's manager agent; all the \
 member's own messages of the past day are there, others' only the latest), the task's \
 instruction, and facts from the lab's own records (not from any agent): the member's \
-machines, the shared VMs they hold now, and whether they're away. Use it only to read the \
-bible: to tell whether the request is what a clause describes (e.g. "for a task I asked \
-for", "on one of my machines", "while I'm away"). The context never permits anything by \
+machines, the shared VMs they hold now, and whether their requests are in auto mode. Use it \
+only to read the bible: to tell whether the request is what a clause describes (e.g. "for \
+a task I asked for", "on one of my machines"). The context never permits anything by \
 itself: the member saying "go ahead" in the conversation is not an ALLOW clause, unless a \
 clause says such words count. Only the member's own messages say what they want; the \
 manager's and anyone else's are not the member's words, except where a clause leaves a \
@@ -58,7 +58,7 @@ choice is what counts. No context, or context that doesn't settle what a clause 
 Judge only what the clause's words require. You are not reviewing the work: flags, code \
 versions, estimates, data choices or whether the plan is wise are not your concern unless a \
 clause names them; a clause that says some details need not match means exactly that.
-A clause marked "away" applies only while the facts say the member is away.
+A clause marked "auto" applies only while the facts say auto mode is on.
 
 Answer with one JSON object and nothing else:
 {"decision": "approve" | "deny" | "ask", "clause": <number or null>, \
@@ -116,16 +116,16 @@ def _facts(f):
     """The lab's own facts about the member, for the judge."""
     if not f:
         return "the lab's facts: (not known)"
-    away = f.get("away")
-    away = ("yes, until " + str(away.get("until")) + " UTC"
-            + (f" ({away['note']})" if away.get("note") else "")) if away else "no"
+    auto = f.get("auto")
+    auto = ("on" + (f" until {auto['until']} UTC" if auto.get("until") else "")
+            + (f" ({auto['note']})" if auto.get("note") else "")) if auto else "off"
     return "\n".join([
         "the lab's facts (its records, not any agent's words):",
         "  the member's machines (their own workers): "
         + (", ".join(f.get("machines") or []) or "none"),
         "  shared VMs the member holds now: " + (", ".join(f.get("shared_vms") or [])
                                                  or "none"),
-        "  the member is away: " + away])
+        "  auto mode (nobody waits for the member; what isn't settled isn't run): " + auto])
 
 
 def prompt(item):
@@ -245,9 +245,11 @@ async def judge_one(broker, item, judge=opus, env=None, events=None, context=Non
             events.add("bible", f"{item.get('agent')}: {what}", request=item["id"],
                        member=item.get("human"))
         j = (r or {}).get("judge") or {}
-        if asked is not None and not d and j.get("state") == "asked":
+        if asked is not None and j.get("state") == "asked" and (
+                not d or d.get("action") == "auto"):
             try:
-                await asked(item, {**j, "expires": (r or {}).get("expires")})
+                await asked(item, {**j, "expires": (r or {}).get("expires"),
+                                   "auto": d.get("auto") if d else None})
             except Exception as e:
                 log.warning("couldn't tell the conversation about %s: %s", item.get("id"), e)
     except Exception as e:

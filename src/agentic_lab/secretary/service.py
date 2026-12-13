@@ -136,6 +136,9 @@ class Secretary:
             power_history=lambda host=None, hours=48: self.power_history(host, hours),
             approval_timeout=lambda member=None, minutes=None, until=None:
                 self.approval_timeout(member or human, minutes, until, asked_by=human),
+            auto_mode=lambda action="status", member=None, until=None, hours=None, note=None:
+                self.auto_mode(member or human, action, until=until, hours=hours, note=note,
+                               asked_by=human),
             model=lambda action="status", member=None, agent=None, which=None, model=None,
             until=None, hours=None: self.model(action, member or human, agent=agent,
                                                which=which, model=model, until=until,
@@ -1007,6 +1010,75 @@ class Secretary:
         return (f"{member}'s approval timeout: {timeout_text(t, tz)}. It applies to new "
                 "requests; pending ones keep theirs.")
 
+    async def auto_mode(self, member, action="status", until=None, hours=None, note=None,
+                        asked_by=None, via=None, call=None, tz_of=None):
+        """A member's auto mode (#133): `status`; `on` or `off` (for good, or `until` in the
+        member's own time / `hours` from now, then back to lab.yaml's); `default`
+        (lab.yaml's now). In auto mode their manager decides by their permission bible on
+        its own: its "auto" clauses apply, and a request it doesn't settle isn't run (the
+        agent is told why) instead of waiting for them. A member changes their own, an admin
+        anyone's; `via`: the manager that asked for them (the member is told at once)."""
+        if member not in self.lab.humans:
+            return f"no member {member!r} in lab.yaml"
+        if action not in ("status", "on", "off", "default"):
+            return "action must be status, on, off or default"
+        body = None
+        if action != "status":
+            if asked_by is not None and asked_by != member and not self.is_admin(asked_by):
+                return (f"refused: only {member} themselves or an admin ({self.admins()}) may "
+                        "change their auto mode.")
+            body = {"human": member, "by": via or asked_by or "the secretary",
+                    "on": {"on": True, "off": False}.get(action, "default"),
+                    "until": None, "note": note}
+            if action != "default" and (until or hours is not None):
+                if until:
+                    try:
+                        u = dt.datetime.fromisoformat(str(until))
+                    except ValueError:
+                        return "`until` must be a time like 2026-12-14T08:00"
+                    tz = await (tz_of or self.member_tz)(member)
+                    local = u if u.tzinfo else u.replace(tzinfo=tz or dt.timezone.utc)
+                else:
+                    try:
+                        local = dt.datetime.now(dt.timezone.utc) + dt.timedelta(
+                            hours=float(hours))
+                    except (TypeError, ValueError):
+                        return "`hours` must be a number"
+                body["until"] = local.astimezone(dt.timezone.utc).isoformat(
+                    timespec="seconds")
+        try:
+            r = await (call or _broker_auto)(body)
+        except Exception as e:
+            return f"couldn't: {e}"
+        if "error" in r:
+            return f"couldn't: {r['error']}"
+        d = r.get(member) or {}
+        until_txt = ""
+        if d.get("until"):
+            tz = await (tz_of or self.member_tz)(member)
+            u = dt.datetime.fromisoformat(d["until"])
+            until_txt = (f" until {u.astimezone(tz):%a %H:%M} their time ({d['until'][11:16]} "
+                         "UTC)" if tz else f" until {d['until'][11:16]} UTC on "
+                         f"{d['until'][:10]}") + ", then lab.yaml's"
+        src = "lab.yaml's default" if d.get("source") == "lab.yaml" else f"set by {d.get('by')}"
+        if d.get("on"):
+            text = (f"{self._name(member)}'s requests are in auto mode{until_txt} ({src}"
+                    + (f"; {d['note']}" if d.get("note") else "") + "): their manager "
+                    "decides by their permission bible, its \"auto\" clauses apply, and a "
+                    "request it doesn't settle isn't run (the agent is told why; it shows in "
+                    "Lab Approvals' hourly summary) instead of waiting for them.")
+        else:
+            text = (f"{self._name(member)}'s auto mode is off{until_txt} ({src}): a request "
+                    "their bible doesn't settle waits for them in Lab Approvals.")
+        if body:
+            if self.events is not None:
+                self.events.add("auto_mode", f"{member}: auto mode {action}"
+                                + (f" until {body['until']}" if body["until"] else ""),
+                                member=member, by=body["by"])
+            if via:
+                await self._tell_member(member, f"{via} changed this for you: {text}")
+        return text
+
     # ── agents' models (#135, models.py) ─────────────────────────────────────
 
     def _model_targets(self, member, agent=None, which=None):
@@ -1501,6 +1573,20 @@ class Secretary:
                 json.dump(done, f)
         except OSError:
             log.exception("remembering today's notices failed")
+
+
+async def _broker_auto(body=None):
+    """GET (body None) or POST the broker's members' auto mode (#133), with the secretary's
+    token."""
+    import httpx2
+    cfg = yaml.safe_load(_read_secret(f"{CONFIG}/broker.yaml") or "") or {}
+    if not (cfg.get("url") and cfg.get("token")):
+        raise RuntimeError("no broker configured for the secretary")
+    async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {cfg['token']}"},
+                                  timeout=10) as c:
+        url = f"{cfg['url'].rstrip('/')}/v1/auto"
+        r = await (c.post(url, json=body) if body else c.get(url))
+        return r.json()
 
 
 async def _broker_timeouts(body=None):

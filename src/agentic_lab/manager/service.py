@@ -118,10 +118,13 @@ class Manager:
         task = f", task {item['task_id']}" if item.get("task_id") else ""
         until = (f" (it times out at {judge['expires'][11:16]} UTC)"
                  if judge.get("expires") else "")
+        where = (f"{item.get('human')}'s requests are in auto mode, so it wasn't run (the "
+                 "agent was told). Rework it so the bible covers it, or leave it for them"
+                 if judge.get("auto") else f"it's waiting for them in Lab Approvals{until}")
         note = (f"[lab] {_now()[11:16]} UTC: {item.get('agent')}'s request ("
                 f"{about.get('what') or item.get('tool')}{task}) wasn't settled by "
-                f"{item.get('human')}'s permission bible, so it's waiting for them in Lab "
-                f"Approvals{until}. Why: {judge.get('problem') or judge.get('reason')}")
+                f"{item.get('human')}'s permission bible, so {where}. Why: "
+                f"{judge.get('problem') or judge.get('reason')}")
         conv.lab_notes = (conv.lab_notes + [note[:1500]])[-LAB_NOTES_MAX:]
         self.state.save()
 

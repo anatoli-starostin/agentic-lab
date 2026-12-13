@@ -25,7 +25,8 @@ log = logging.getLogger("agentic_lab.broker.slack")
 
 LABELS = {"once": "✅ allowed once", "hour": "✅ granted for 1 hour",
           "task": "✅ granted for this task", "deny": "⛔ denied", "timeout": "⌛ timed out (denied)",
-          "withdrawn": "↩️ withdrawn (the agent stopped waiting, e.g. its task was cancelled)"}
+          "withdrawn": "↩️ withdrawn (the agent stopped waiting, e.g. its task was cancelled)",
+          "auto": "🤖 not run: auto mode, and your bible didn't settle it"}
 
 
 def _grant_text(options):
@@ -187,7 +188,10 @@ def decided_blocks(req: Request):
 
 
 def _by_bible(req):
-    return str((req.decision or {}).get("by") or "").startswith("manager:")
+    """Decided under a bible, or not settled by it in auto mode (#133): shown in the hourly
+    message, not one of its own."""
+    d = req.decision or {}
+    return str(d.get("by") or "").startswith("manager:") or d.get("action") == "auto"
 
 
 def bible_line(req):
@@ -195,6 +199,10 @@ def bible_line(req):
     d = req.decision or {}
     b = d.get("bible") or {}
     what = (req.about or {}).get("what") or req.detail[:80]
+    if d.get("action") == "auto":
+        why = str((req.judge or {}).get("problem") or "")
+        return (f"🤖 not run (auto mode) · *{_escape(_bare(req.agent))}*: "
+                f"{_escape(_bare(what))[:120]}" + (f" · {_escape(why)[:200]}" if why else ""))
     head = "⛔ denied" if d.get("action") == "deny" else "✅ approved"
     scope = "" if d.get("action") == "deny" else f", {b.get('scope') or 'once'}"
     tail = " · *revoked*" if d.get("revoked") else ""
@@ -213,8 +221,9 @@ def digest_blocks(reqs, title):
                                 "value": f"{r.id}|revoke"}
         blocks.append(sec)
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
-                   "Decided by your manager under your permission bible. Revoking takes the "
-                   "grant back; the bible stays as it is (ask your manager to change it)."}]})
+                   "Decided by your manager under your permission bible (🤖: not settled by "
+                   "it in auto mode, so not run). Revoking takes the grant back; the "
+                   "bible stays as it is (ask your manager to change it)."}]})
     return blocks
 
 

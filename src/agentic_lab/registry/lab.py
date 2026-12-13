@@ -73,7 +73,10 @@ _HUMAN = {"name": (str, False), "slack_user": (str, False), "channels": (list, F
           # how the web UI recognises them (tailscale whois): their own agents' logs
           "tailscale_login": (str, False),
           # their manager may decide their agents' requests by their permission bible (#133)
-          "permission_bible": (bool, False)}
+          "permission_bible": (bool, False),
+          # auto mode by default: what their bible doesn't settle isn't run, the agent is
+          # told why (they turn it on or off from Slack)
+          "auto_mode": (bool, False)}
 _CHANNEL = {"type": (str, True), "timeout_s": (int, False), "on_timeout": (str, False)}
 _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           "model": (str, False), "access": (str, False), "workdir": (str, False),

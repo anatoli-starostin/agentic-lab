@@ -32,6 +32,13 @@ def _explain(decision, judge=None):
                  "bible, which didn't settle it: " + str(j.get("problem") or j.get("reason")
                                                          or "no reason given")[:600]
                  + ". Report this reason in finish_task, so your manager can address it.")
+    if action == "auto":
+        return ("The human's requests are in auto mode: their permission bible decides, "
+                "nobody waits for them, and it didn't settle this, so it wasn't run. It wasn't "
+                "refused either: if it can be done in a way their bible covers, do that; "
+                "otherwise go on with what you can and report it in finish_task, so your "
+                "manager can take it up with them."
+                + bible.replace(" Before the human was asked, it was", " It was"))
     if action == "timeout":
         return ("Nobody answered in time, so this wasn't run, but it wasn't refused either: the "
                 "action isn't forbidden and your goal still stands. Look for a way to reach it "

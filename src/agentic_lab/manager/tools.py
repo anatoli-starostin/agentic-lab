@@ -19,7 +19,7 @@ TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_re
               "cancel_task", "note_to_task", "pending_approvals", "add_approval_note",
               "post_file",
               "post_worker_file", "send_file_to_worker",
-              "read_channel", "shared_vms", "power", "model", "read_bible",
+              "read_channel", "shared_vms", "power", "model", "auto_mode", "read_bible",
               "propose_bible")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
@@ -119,6 +119,10 @@ class SecretaryClient:
     async def model(self, member, action, **kw):
         return await self._post("/v1/model", {"member": member, "action": action,
                                               **{k: v for k, v in kw.items() if v is not None}})
+
+    async def auto_mode(self, member, action, **kw):
+        return await self._post("/v1/auto", {"member": member, "action": action,
+                                             **{k: v for k, v in kw.items() if v is not None}})
 
 
 def _text(s):
@@ -268,6 +272,27 @@ def build(ctx):
             return _text(await ctx.secretary.model(
                 ctx.requester, args.get("action") or "status",
                 **{k: args.get(k) for k in ("agent", "which", "model", "hours", "until")}))
+        except WorkerError as e:
+            return _err(e)
+
+    @tool("auto_mode", "The member's auto mode, when they ask: on, their requests are "
+          "decided by their permission bible alone: its \"auto\" clauses apply, and a request "
+          "it doesn't settle isn't run (the agent is told why) instead of waiting for them, "
+          "e.g. while they sleep or fly; plan their work so the bible covers it. `action`: "
+          "status (default), on, off, default (lab.yaml's); optional `until` (the member's "
+          "own time, e.g. 2026-12-14T08:00) or `hours`; `note`: why. They're told.",
+          {"type": "object", "properties": {
+              "action": {"type": "string", "enum": ["status", "on", "off", "default"]},
+              "until": {"type": "string"}, "hours": {"type": "number"},
+              "note": {"type": "string"}}})
+    async def auto_mode(args):
+        refused = _secretary_refused(ctx)
+        if refused:
+            return _err(refused)
+        try:
+            return _text(await ctx.secretary.auto_mode(
+                ctx.requester, args.get("action") or "status",
+                **{k: args.get(k) for k in ("until", "hours", "note")}))
         except WorkerError as e:
             return _err(e)
 
@@ -546,4 +571,5 @@ def build(ctx):
         list_workers, submit_task, my_tasks, task_status, task_result, cancel_task,
         note_to_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
-        send_file_to_worker, read_channel, shared_vms, power, model, read_bible, propose_bible])
+        send_file_to_worker, read_channel, shared_vms, power, model, auto_mode, read_bible,
+        propose_bible])

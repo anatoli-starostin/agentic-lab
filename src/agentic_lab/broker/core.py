@@ -401,6 +401,57 @@ class Broker:
             self._write(self._timeouts_path(), o)
         return self.timeout_for(human)
 
+    # auto mode (#133): the member's manager decides by their bible on its own; what the
+    # bible doesn't settle isn't run (the agent told why) instead of waiting for them.
+    # lab.yaml's humans.<id>.auto_mode is the default; the member turns it on or off from
+    # Slack (auto.json), for good or until a time.
+    def _auto_path(self):
+        return os.path.join(self.root, "auto.json")
+
+    def _autos(self):
+        try:
+            with open(self._auto_path()) as f:
+                return json.load(f) or {}
+        except (OSError, ValueError):
+            return {}
+
+    def auto_detail(self, human):
+        """`human`'s auto mode: {on, until, note, by, source}."""
+        o = self._autos().get(human)
+        if o and (not o.get("until") or now() < dt.datetime.fromisoformat(o["until"])):
+            return {"on": bool(o.get("on")), "until": o.get("until"), "note": o.get("note"),
+                    "by": o.get("by"), "source": f"set by {o.get('by')}"}
+        return {"on": bool((self.humans.get(human) or {}).get("auto_mode")), "until": None,
+                "note": None, "by": None, "source": "lab.yaml"}
+
+    def auto_of(self, human):
+        """{until, note} while `human`'s requests are in auto mode, else None."""
+        d = self.auto_detail(human)
+        return {"until": d["until"], "note": d["note"]} if d["on"] else None
+
+    def set_auto(self, human, on, by, until=None, note=None):
+        """Auto mode on or off for `human` (until `until`, an ISO time, then back to
+        lab.yaml's), or `on` "default": lab.yaml's from now."""
+        if human not in self.humans:
+            raise BrokerError(f"unknown human {human!r}")
+        if on not in (True, False, "default"):
+            raise BrokerError("auto mode is on, off or default")
+        if until is not None:
+            u = dt.datetime.fromisoformat(until)
+            u = u if u.tzinfo else u.replace(tzinfo=dt.timezone.utc)     # naive: UTC
+            if u <= now():
+                raise BrokerError("`until` is already past")
+            until = _iso(u)
+        with self._lock:
+            a = self._autos()
+            if on == "default":
+                a.pop(human, None)
+            else:
+                a[human] = {"on": on, "until": until, "by": by, "at": _iso(now()),
+                            "note": (str(note or "").strip()[:200] or None)}
+            self._write(self._auto_path(), a)
+        return self.auto_detail(human)
+
     def pending(self, human=None):
         out = []
         for name in sorted(os.listdir(self.req_dir)):
@@ -564,6 +615,7 @@ class Broker:
                                                           "tool", "detail", "violations",
                                                           "options", "about", "created")},
                             "bible": {"version": b["version"], "text": b["text"]},
+                            "facts": {"auto": self.auto_of(r.human)},
                             "now": _iso(now())})
         return out
 
@@ -604,6 +656,9 @@ class Broker:
                 elif len(quote) < 8 or quote.lower() not in " ".join(
                         clause["text"].split()).lower():
                     problem = f"its quote isn't the words of clause {clause['n']}"
+                elif clause.get("auto") and not self.auto_of(req.human):
+                    problem = (f"clause {clause['n']} applies only in auto mode, and it's "
+                               "off")
             if problem:
                 self._ask_member(req, f"{manager} didn't decide it by your bible: {problem}",
                                  problem)
@@ -671,6 +726,11 @@ class Broker:
         timeout = self.timeout_for(req.human)[0]
         if req.expires and timeout:
             req.expires = _iso(t + dt.timedelta(seconds=int(timeout)))
+        auto = self.auto_of(req.human)
+        if auto:                # auto mode: not waiting for them; closed now, agent told why
+            req.state = DECIDED
+            req.decision = {"action": "auto", "by": None, "at": _iso(t), "note": None,
+                            "auto": auto}
         self._save(req)
         self._judging.discard(req.id)
 

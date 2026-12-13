@@ -1,7 +1,7 @@
 """What a permission bible's judge reads (#133, after a trial): every message of the member
 of the past day in the thread the request came from, however busy it is (their plan, left
 before they went to sleep, used to scroll out behind the manager's messages), and the lab's
-own facts about them: their machines, the shared VMs they hold, whether they're away."""
+own facts about them: their machines, the shared VMs they hold, whether auto mode is on."""
 import asyncio
 from types import SimpleNamespace
 
@@ -71,11 +71,13 @@ def test_the_prompt_states_the_labs_facts():
             "bible": {"version": 1, "text": "1. ALLOW (task): runs"},
             "context": {"conversation": ["[alice]: go"],
                         "facts": {"machines": ["h100-alice"], "shared_vms": ["shared-2"]}},
-            "facts": {"away": {"until": "2026-12-14T07:00:00+00:00", "note": "sleeping"}}}
+            "facts": {"auto": {"until": "2026-12-14T07:00:00+00:00", "note": "sleeping"}}}
     p = J.prompt(item)
     assert "the member's machines (their own workers): h100-alice" in p
     assert "shared VMs the member holds now: shared-2" in p
-    assert "the member is away: yes, until 2026-12-14T07:00:00+00:00 UTC (sleeping)" in p
+    assert "isn't run): on until 2026-12-14T07:00:00+00:00 UTC (sleeping)" in p
+    p = J.prompt({**item, "facts": {"auto": None}})
+    assert "isn't run): off" in p
     p = J.prompt({**item, "facts": None, "context": {"conversation": []}})
     assert "the lab's facts: (not known)" in p
 
