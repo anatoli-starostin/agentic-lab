@@ -357,15 +357,22 @@ def build(ctx):
     async def task_result(args):
         return await _task(args, "task_result")
 
-    @tool("cancel_task", "Cancel a task (only when the member asks for it).", task_schema)
+    @tool("cancel_task", "Cancel a task: when the member asks for it, or in a watchdog turn "
+          "about a task that has been quiet an hour or more and is clearly stuck (then "
+          "prepare the next try: see the watchdog's message).", task_schema)
     async def cancel_task(args):
+        guard = getattr(ctx, "cancel_guard", None)
+        why = guard(args.get("task_id")) if guard is not None else None
+        if why:
+            return _err(why)
         return await _task(args, "cancel_task")
 
     @tool("note_to_task", "Change or add to a task that isn't finished, without stopping it: "
           "the member's \"also log X\", \"stop after 2k steps\", \"skip the ablation\". The "
           "worker gets it after its current step (a queued task when it starts; a waiting "
-          "one is woken). Only when the member asks, for a task of theirs; new work is "
-          "submit_task. A note doesn't widen permissions.",
+          "one is woken). When the member asks, for a task of theirs, or in a watchdog turn "
+          "to nudge a quiet task (ask what it's doing, for progress reports, more logging); "
+          "new work is submit_task. A note doesn't widen permissions.",
           {"type": "object", "properties": {
               "worker": {"type": "string"}, "task_id": {"type": "string"},
               "text": {"type": "string"}}, "required": ["worker", "task_id", "text"]})

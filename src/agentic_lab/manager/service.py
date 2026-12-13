@@ -33,7 +33,7 @@ from ..worker.runner import NoChannelApprover
 from ..worker.service import _read_secret
 from ..worker.usage import UsageLog, probe_loop, probe_now
 from .brain import TURN_BUDGET_S, Brain, guest_notice
-from .followup import finished_prompt, follow, ready_prompt
+from .followup import CANCEL_AFTER_S, checkin_prompt, finished_prompt, follow, ready_prompt
 from .memory import Memory
 from .state import Conversation, ManagerState
 from .tools import BrokerClient, SecretaryClient
@@ -84,6 +84,7 @@ def _now():
 
 class Manager:
     pool = None         # the shared VMs, as the secretary last said ({at, rows}; pool.py)
+    watching = None     # {conversation: {task id: quiet since}} during watchdog turns
 
     def __init__(self, lab, agent_id, slack, brain, workers, broker, state, memory, workdir):
         self.lab, self.agent_id = lab, agent_id
@@ -281,6 +282,7 @@ class Manager:
                                memory=self.memory, workdir=self.workdir, slack=self.slack,
                                describe_workers=self.describe_workers, lab=self.lab,
                                shared_vms=self.shared_vms,
+                               cancel_guard=lambda task_id: self.cancel_guard(conv, task_id),
                                secretary=getattr(self, "secretary", None),
                                guest=self.is_guest(requester),
                                owner_name=(self.lab.humans.get(owner) or {}).get("name") or owner,
@@ -383,6 +385,37 @@ class Manager:
         reply = await self._turn(conv, member, private, ready_prompt(text, ok))
         await self.post(conv, reply)
 
+    async def checkin(self, conv, task, view, why, since=None):
+        """The watchdog's turn about a task that looks stuck (followup.stalled): the manager
+        looks into it and acts, or stays silent; what it says is posted. During the turn
+        that task can't be cancelled until it's been quiet CANCEL_AFTER_S (`cancel_guard`):
+        a quiet task isn't a stuck one."""
+        private = conv.channel.startswith("D")
+        if self.watching is None:
+            self.watching = {}
+        watched = self.watching.setdefault(conv.key, {})
+        watched[task.task_id] = since if since else time.time()
+        try:
+            reply = await self._turn(conv, task.requester, private,
+                                     checkin_prompt(task, view, why))
+        finally:
+            watched.pop(task.task_id, None)
+        if reply and reply.strip() != SILENT:
+            await self.post(conv, reply)
+
+    def cancel_guard(self, conv, task_id):
+        """Why a watchdog turn may not cancel `task_id` yet (None: it may)."""
+        since = ((self.watching or {}).get(conv.key) or {}).get(task_id)
+        if since is None:
+            return None
+        quiet = time.time() - since
+        if quiet < CANCEL_AFTER_S:
+            return (f"not yet: it has been quiet {int(quiet // 60)} min, and a watchdog turn "
+                    f"may cancel a task only after {CANCEL_AFTER_S // 60} min of quiet. "
+                    "Nudge it with note_to_task instead (ask what it's doing, for progress "
+                    "reports and more logging), or leave it.")
+        return None
+
     async def finished(self, conv, task, view):
         """The wrap-up of a finished task (posted by the follow-up, which retries a failed
         post without a new turn)."""
@@ -468,7 +501,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
              len(members))
     GH.start(lab, agent_id, stop)       # a GitHub App identity: keep its token fresh
     follower = asyncio.create_task(follow(
-        state, workers, mgr.post, mgr.finished, stop, mention=mgr.mention,
+        state, workers, mgr.post, mgr.finished, stop, mention=mgr.mention, checkin=mgr.checkin,
         register=(lambda t: broker.register_task(t.worker, t.task_id, t.requester))
         if broker is not None else None))
     status_server = None

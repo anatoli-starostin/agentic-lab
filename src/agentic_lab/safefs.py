@@ -141,6 +141,15 @@ def size(root, path):
         os.close(fd)
 
 
+def mtime(root, path):
+    """When `path` inside `root` last changed (seconds since the epoch)."""
+    fd = open_read(root, path)
+    try:
+        return os.fstat(fd).st_mtime
+    finally:
+        os.close(fd)
+
+
 def tail(root, path, nbytes):
     """The last `nbytes` of `path` inside `root`."""
     with os.fdopen(open_read(root, path), "rb") as f:

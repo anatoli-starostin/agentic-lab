@@ -56,6 +56,8 @@ def test_a_run_runs_logs_and_records_how_it_ended(tmp_path):
     v = runs.view(r["id"], tail=10)
     assert v["state"] == "exited" and v["exit_code"] == 3
     assert "step 1" in v["log_tail"] and "oops" in v["log_tail"]
+    assert v["log_updated"].endswith("+00:00")          # for its manager's watchdog
+    assert "log_updated" not in runs.view(r["id"])      # only with the tail
     assert runs.active() == []
     with pytest.raises(R.RunError):
         runs.start("t-1", "x", "true", cwd="../../etc", requester="alice")

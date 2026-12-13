@@ -209,6 +209,12 @@ class RunStore:
         out = {**spec, **{k: v for k, v in st.items() if k != "state"}, "state": state}
         if tail:
             out["log_tail"] = log_tail(spec["log"], tail, root=self.workdir)
+            try:            # for its manager's watchdog: a run whose log stopped growing
+                out["log_updated"] = dt.datetime.fromtimestamp(
+                    safefs.mtime(self.workdir, spec["log"]), dt.timezone.utc
+                ).isoformat(timespec="seconds")
+            except (OSError, ValueError):
+                pass
         return out
 
     def all(self, task_id=None):
