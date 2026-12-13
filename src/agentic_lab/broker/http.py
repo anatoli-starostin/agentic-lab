@@ -233,8 +233,25 @@ def app(broker: Broker, tokens: dict[str, str]):
         except (BrokerError, KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
+    async def bible_switch(request: HttpRequest):
+        """Members' permission bible switch (#133), the secretary only: it checks who may
+        change whose."""
+        agent = caller(request)
+        if not agent:
+            return denied()
+        if role(agent) != "secretary":
+            return denied(403, "the secretary only")
+        try:
+            if request.method == "POST":
+                d = await body(request)
+                broker.set_bible_on(d["human"], d.get("on"), str(d["by"]))
+            return JSONResponse({h: broker.bible_detail(h) for h in broker.humans})
+        except (BrokerError, KeyError, ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
     return Starlette(routes=[
         Route("/v1/overview", overview, methods=["GET"]),
+        Route("/v1/bible_switch", bible_switch, methods=["GET", "POST"]),
         Route("/v1/timeouts", timeouts, methods=["GET", "POST"]),
         Route("/v1/auto", auto, methods=["GET", "POST"]),
         Route("/v1/requests", submit, methods=["POST"]),

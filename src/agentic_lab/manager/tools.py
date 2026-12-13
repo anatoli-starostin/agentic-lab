@@ -20,7 +20,7 @@ TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_re
               "post_file",
               "post_worker_file", "send_file_to_worker",
               "read_channel", "shared_vms", "power", "model", "auto_mode", "read_bible",
-              "propose_bible")
+              "propose_bible", "bible_switch")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
 log = logging.getLogger("agentic_lab.manager")
@@ -123,6 +123,9 @@ class SecretaryClient:
     async def auto_mode(self, member, action, **kw):
         return await self._post("/v1/auto", {"member": member, "action": action,
                                              **{k: v for k, v in kw.items() if v is not None}})
+
+    async def bible_switch(self, member, action):
+        return await self._post("/v1/bible_switch", {"member": member, "action": action})
 
 
 def _text(s):
@@ -296,6 +299,23 @@ def build(ctx):
         except WorkerError as e:
             return _err(e)
 
+    @tool("bible_switch", "Switch the member's permission bible off or on, when they ask "
+          "(\"stop deciding for me\", \"switch my bible off\"): off, every request of their "
+          "agents is asked of them, as before bibles (the bible is kept); on, it decides "
+          "again where it settles. `action`: status (default), off, on, default (lab.yaml's). "
+          "They're told.",
+          {"type": "object", "properties": {
+              "action": {"type": "string", "enum": ["status", "on", "off", "default"]}}})
+    async def bible_switch(args):
+        refused = _secretary_refused(ctx)
+        if refused:
+            return _err(refused)
+        try:
+            return _text(await ctx.secretary.bible_switch(
+                ctx.requester, args.get("action") or "status"))
+        except WorkerError as e:
+            return _err(e)
+
     @tool("submit_task", "Give a worker a task. Runs first come, first served. The task is "
           "for the member you're talking with. Returns the task id.",
           {"type": "object", "properties": {
@@ -414,9 +434,8 @@ def build(ctx):
             b = await ctx.broker.bible(ctx.requester)
         except WorkerError as e:
             return _err(e)
-        on = ("" if b.get("on") else " Permission bibles aren't switched on for them in "
-              "this lab yet (an admin does that in lab.yaml): it isn't applied, and they "
-              "can't change it yet.")
+        on = ("" if b.get("on") else " It's switched off for them: it isn't applied, and "
+              "can't be changed until it's on again (bible_switch on, if they ask for it).")
         if b.get("default"):
             how = (f"v{b['version']}: they chose the lab's default, approved by "
                    f"{b.get('approved_by')} at {b.get('at')}, and follow lab.yaml's changes "
@@ -597,4 +616,4 @@ def build(ctx):
         note_to_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
         send_file_to_worker, read_channel, shared_vms, power, model, auto_mode, read_bible,
-        propose_bible])
+        propose_bible, bible_switch])

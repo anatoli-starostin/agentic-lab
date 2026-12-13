@@ -25,7 +25,8 @@ TOOL_NAMES = ("lab_state", "worker_tasks", "task_result", "ask_member_for_claude
               "announce", "power", "power_history", "read_lab_config", "propose_lab_change", "offer_deploy",
               "check_slack_app", "request_slack_app", "request_github_token",
               "redraw_app_icon", "request_github_app", "check_github_app",
-              "approval_timeout", "member_secret", "shared_vms", "model", "auto_mode")
+              "approval_timeout", "member_secret", "shared_vms", "model", "auto_mode",
+              "permission_bible")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 # a newcomer being onboarded (onboarding.py) gets these and nothing else
 ONBOARDING_NAMES = ("onboarding_status", "onboarding_answer", "onboarding_confirm",
@@ -312,6 +313,19 @@ def build_tools(ctx):
                                         until=args.get("until"), hours=args.get("hours"),
                                         note=args.get("note")))
 
+    @tool("permission_bible", "Switch a member's permission bible off or on: on, their "
+          "manager decides their agents' approval requests by it where it settles them; off, "
+          "every request is asked of them, as before bibles (their bible is kept). `action`: "
+          "status (default), off, on, or default (lab.yaml's). `member`: a lab id (default: "
+          "whoever is asking; only admins may change someone else's).",
+          {"type": "object", "properties": {"action": {"type": "string",
+                                                       "enum": ["status", "on", "off",
+                                                                "default"]},
+                                            "member": {"type": "string"}}})
+    async def permission_bible(args):
+        return text(await ctx.permission_bible(args.get("action") or "status",
+                                               args.get("member")))
+
     @tool("model", "The Claude model of a member's agents (their workers and managers). "
           "`action`: 'status' (default: what each runs, and whether it's lab.yaml's or a "
           "chosen one), 'set' (`model`: an allowed id or opus / sonnet / haiku), 'reset' "
@@ -452,7 +466,8 @@ def build_tools(ctx):
                                                request_slack_app, request_github_token,
                                                redraw_app_icon, request_github_app,
                                                check_github_app, approval_timeout, shared_vms,
-                                               member_secret, model, auto_mode])
+                                               member_secret, model, auto_mode,
+                                               permission_bible])
 
 
 class SecretaryBrain:

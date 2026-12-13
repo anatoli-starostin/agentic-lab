@@ -595,6 +595,13 @@ continuations, `#` notes. Empty: the member decides everything.
   once in the conversation it came from (to rework it within the bible, or leave it for the
   member), Lab Approvals lists it in the hourly message. Clauses marked `auto`
   hold only then (checked by the broker). Requests beyond any bible still go to the member.
+- **The switch** (`broker/core.py`, `bible_switch.json`): whether a member's bible is
+  applied at all. `lab.yaml`'s top-level `permission_bible` switches bibles on for every
+  member, `humans.<id>.permission_bible` overrides it; the member switches theirs off or on
+  again from Slack, for good (secretary tool `permission_bible`, manager tool
+  `bible_switch`; they're told). Off, every request is asked of them as before bibles (any
+  being judged too, and a late judgement decides nothing), auto mode does nothing, and no
+  new version can be proposed; the bible itself is kept for when it's on again.
 - **Why, for the agents.** When the member was asked, the agent's answer (denied, or no
   answer in time) says why the bible didn't settle it, so its report carries the reason; and
   the manager's conversation the request came from gets a `[lab]` note at its next turn
@@ -1017,6 +1024,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-12-09 | **A manager can steer a running task** (`note_to_task`, #123): a note on the task, delivered after the worker's current step, rather than cancel-and-resubmit or a follow-up task. |
 | 2026-12-09 | **Permission bibles** (#133): a manager decides its member's requests by the member's own exact rules, which only the member changes (approving its manager's proposal in Lab Approvals). Judged in an isolated Opus call, checked in code (quoted clause, scope), anything unsure goes to the member; switched on per member in lab.yaml. |
 | 2026-12-13 | **Bibles after a trial** (#133): the judge sees all the member's messages of the past day and the lab's facts (their machines, held shared VMs) and judges the clause, not the work; **auto mode** (decided by the bible alone, nobody waits; `auto` clauses); the lab's **default bible** in lab.yaml. |
+| 2026-12-13 | **A bible can be switched off** (#133): a lab-wide `permission_bible` in lab.yaml, and each member switches theirs off or on from Slack, so bibles can be on for everyone with an easy way out. |
 
 ## 14. Open questions
 

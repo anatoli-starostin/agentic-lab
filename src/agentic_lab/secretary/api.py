@@ -167,7 +167,20 @@ def app(sec, tokens):
                                    note=note, asked_by=body["member"], via=m)
         return JSONResponse({"text": text})
 
+    async def bible_switch(request):
+        m, body, bad = await checked(request)
+        if bad:
+            return bad
+        action = body.get("action", "status")
+        if action not in ("status", "on", "off", "default"):
+            return JSONResponse({"error": "action must be status, on, off or default"},
+                                status_code=400)
+        log.info("%s asks permission bible %s for %s", m, action, body["member"])
+        text = await sec.bible_switch(body["member"], action, asked_by=body["member"], via=m)
+        return JSONResponse({"text": text})
+
     return Starlette(routes=[Route("/v1/power", power, methods=["POST"]),
+                             Route("/v1/bible_switch", bible_switch, methods=["POST"]),
                              Route("/v1/shared_vms", shared_vms, methods=["POST"]),
                              Route("/v1/model", model, methods=["POST"]),
                              Route("/v1/auto", auto, methods=["POST"])])

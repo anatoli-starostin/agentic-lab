@@ -588,9 +588,57 @@ class Broker:
                         out.setdefault(m, {})[name[:-5]] = b
         return out
 
+    # The switch (#133): lab.yaml says whether a member's manager may decide by their bible
+    # (humans.<id>.permission_bible, else the lab-wide permission_bible); the member switches
+    # it off or on again from Slack (bible_switch.json), for good.
+    def _switch_path(self):
+        return os.path.join(self.root, "bible_switch.json")
+
+    def _switches(self):
+        try:
+            with open(self._switch_path()) as f:
+                return json.load(f) or {}
+        except (OSError, ValueError):
+            return {}
+
+    def bible_detail(self, member):
+        """Whether `member`'s bible is switched on: {on, by, at, source}."""
+        o = self._switches().get(member)
+        if o:
+            return {"on": bool(o.get("on")), "by": o.get("by"), "at": o.get("at"),
+                    "source": f"set by {o.get('by')}"}
+        return {"on": bool((self.humans.get(member) or {}).get("permission_bible")),
+                "by": None, "at": None, "source": "lab.yaml"}
+
     def bible_on(self, member):
-        """Is `member`'s manager allowed to decide by their bible (lab.yaml)?"""
-        return bool((self.humans.get(member) or {}).get("permission_bible"))
+        """Is `member`'s manager allowed to decide by their bible?"""
+        return self.bible_detail(member)["on"]
+
+    def set_bible_on(self, member, on, by):
+        """Switch `member`'s bible on or off (for good), or `on` "default": lab.yaml's.
+        Off: their requests are asked of them, as without a bible; any being judged now
+        too. Their bible itself stays as it is, for when it's on again."""
+        if member not in self.humans:
+            raise BrokerError(f"unknown human {member!r}")
+        if on not in (True, False, "default"):
+            raise BrokerError("a bible is switched on, off or default")
+        out = []
+        with self._lock:
+            s = self._switches()
+            if on == "default":
+                s.pop(member, None)
+            else:
+                s[member] = {"on": on, "by": by, "at": _iso(now())}
+            self._write(self._switch_path(), s)
+            if not self.bible_on(member):
+                for req in self._waiting():
+                    if req.human == member:
+                        self._ask_member(req, "you switched your permission bible off",
+                                         "the member switched their permission bible off")
+                        out.append(req)
+        for req in out:
+            self._notify(req)
+        return self.bible_detail(member)
 
     def _judge_first(self, req):
         """Whether a new request goes to its manager's judgement before its member (#133):
@@ -657,7 +705,9 @@ class Broker:
             decision = str((answer or {}).get("decision") or "ask").lower()
             reason = str((answer or {}).get("reason") or "").strip()[:500]
             clause, problem = None, None
-            if decision not in ("approve", "deny"):
+            if not self.bible_on(req.human):
+                problem = "the member switched their permission bible off"
+            elif decision not in ("approve", "deny"):
                 problem = reason or "the bible doesn't settle it"
             elif b["version"] != j.get("version") or not b["text"].strip() or (
                     j.get("digest") and j["digest"] != _digest(b["text"])):
@@ -746,7 +796,7 @@ class Broker:
         timeout = self.timeout_for(req.human)[0]
         if req.expires and timeout:
             req.expires = _iso(t + dt.timedelta(seconds=int(timeout)))
-        auto = self.auto_of(req.human)
+        auto = self.auto_of(req.human) if self.bible_on(req.human) else None
         if auto:                # auto mode: not waiting for them; closed now, agent told why
             req.state = DECIDED
             req.decision = {"action": "auto", "by": None, "at": _iso(t), "note": None,
@@ -800,8 +850,8 @@ class Broker:
             raise BrokerError(f"unknown human {member!r}")
         self.check_access(manager, member)
         if not self.bible_on(member):
-            raise BrokerError(f"permission bibles aren't switched on for {member} (lab.yaml: "
-                              "humans.<id>.permission_bible)")
+            raise BrokerError(f"{member}'s permission bible is switched off: they switch it "
+                              "on first, if they want it")
         cur = self.bible(manager, member)
         if default:
             if not self.default_bible:

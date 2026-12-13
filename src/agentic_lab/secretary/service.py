@@ -139,6 +139,8 @@ class Secretary:
             auto_mode=lambda action="status", member=None, until=None, hours=None, note=None:
                 self.auto_mode(member or human, action, until=until, hours=hours, note=note,
                                asked_by=human),
+            permission_bible=lambda action="status", member=None: self.bible_switch(
+                member or human, action, asked_by=human),
             model=lambda action="status", member=None, agent=None, which=None, model=None,
             until=None, hours=None: self.model(action, member or human, agent=agent,
                                                which=which, model=model, until=until,
@@ -1079,6 +1081,47 @@ class Secretary:
                 await self._tell_member(member, f"{via} changed this for you: {text}")
         return text
 
+    async def bible_switch(self, member, action="status", asked_by=None, via=None,
+                           call=None):
+        """Whether a member's permission bible is switched on (#133): `status`; `off` (their
+        manager decides nothing for them, every request is asked of them); `on`; `default`
+        (lab.yaml's). For good. A member changes their own, an admin anyone's; `via`: the
+        manager that asked for them (the member is told at once)."""
+        if member not in self.lab.humans:
+            return f"no member {member!r} in lab.yaml"
+        if action not in ("status", "on", "off", "default"):
+            return "action must be status, on, off or default"
+        body = None
+        if action != "status":
+            if asked_by is not None and asked_by != member and not self.is_admin(asked_by):
+                return (f"refused: only {member} themselves or an admin ({self.admins()}) may "
+                        "switch their permission bible.")
+            body = {"human": member, "by": via or asked_by or "the secretary",
+                    "on": {"on": True, "off": False}.get(action, "default")}
+        try:
+            r = await (call or _broker_bible_switch)(body)
+        except Exception as e:
+            return f"couldn't: {e}"
+        if "error" in r:
+            return f"couldn't: {r['error']}"
+        d = r.get(member) or {}
+        src = "lab.yaml's default" if d.get("source") == "lab.yaml" else f"set by {d.get('by')}"
+        if d.get("on"):
+            text = (f"{self._name(member)}'s permission bible is on ({src}): their manager "
+                    "decides their agents' requests by it where it settles them; the rest "
+                    "are asked of them in Lab Approvals. Switch it off any time.")
+        else:
+            text = (f"{self._name(member)}'s permission bible is off ({src}): every request "
+                    "of their agents is asked of them in Lab Approvals, and auto mode does "
+                    "nothing. The bible itself is kept for when it's switched on again.")
+        if body:
+            if self.events is not None:
+                self.events.add("permission_bible", f"{member}: permission bible {action}",
+                                member=member, by=body["by"])
+            if via:
+                await self._tell_member(member, f"{via} changed this for you: {text}")
+        return text
+
     # ── agents' models (#135, models.py) ─────────────────────────────────────
 
     def _model_targets(self, member, agent=None, which=None):
@@ -1585,6 +1628,20 @@ async def _broker_auto(body=None):
     async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {cfg['token']}"},
                                   timeout=10) as c:
         url = f"{cfg['url'].rstrip('/')}/v1/auto"
+        r = await (c.post(url, json=body) if body else c.get(url))
+        return r.json()
+
+
+async def _broker_bible_switch(body=None):
+    """GET (body None) or POST the broker's members' permission bible switch (#133), with
+    the secretary's token."""
+    import httpx2
+    cfg = yaml.safe_load(_read_secret(f"{CONFIG}/broker.yaml") or "") or {}
+    if not (cfg.get("url") and cfg.get("token")):
+        raise RuntimeError("no broker configured for the secretary")
+    async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {cfg['token']}"},
+                                  timeout=10) as c:
+        url = f"{cfg['url'].rstrip('/')}/v1/bible_switch"
         r = await (c.post(url, json=body) if body else c.get(url))
         return r.json()
 

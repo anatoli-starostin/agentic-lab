@@ -29,12 +29,13 @@ log = logging.getLogger("agentic_lab.broker")
 
 def humans_from_lab(lab):
     out = {}
+    bibles = bool(lab.data.get("permission_bible"))     # the lab-wide default (#133)
     for hid, h in lab.humans.items():
         h = h or {}
         dm = next((c for c in h.get("channels") or [] if c.get("type") == "slack_dm"), {})
         out[hid] = {"slack_user": h.get("slack_user"),
                     "timeout_s": dm.get("timeout_s", DEFAULT_TIMEOUT_S),   # None: no timeout
-                    "permission_bible": bool(h.get("permission_bible")),  # #133
+                    "permission_bible": bool(h.get("permission_bible", bibles)),  # #133
                     "auto_mode": bool(h.get("auto_mode"))}
     return out
 

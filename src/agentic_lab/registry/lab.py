@@ -69,7 +69,10 @@ _TOP = {"lab": (str, True), "tailnet": (str, False), "trust_tailnet": (bool, Fal
         # the Claude models members may choose for their agents from Slack (#135)
         "models": (list, False),
         # the permission bible of a member who hasn't approved one of their own (#133)
-        "default_bible": (str, False)}
+        "default_bible": (str, False),
+        # permission bibles on for every member (humans.<id>.permission_bible overrides);
+        # each switches theirs off or on from Slack (#133)
+        "permission_bible": (bool, False)}
 _HUMAN = {"name": (str, False), "slack_user": (str, False), "channels": (list, False),
           "admin": (bool, False),           # may see every agent's log in the web UI
           # how the web UI recognises them (tailscale whois): their own agents' logs

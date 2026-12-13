@@ -300,7 +300,7 @@ HOSTED_V = ["deny network-outbound files.pythonhosted.org:443"]
 
 def test_the_flag_is_off_by_default_and_then_nothing_changes(tmp_path):
     b = C.Broker(tmp_path, HUMANS, AGENTS2)
-    with pytest.raises(C.BrokerError, match="aren't switched on for carol"):
+    with pytest.raises(C.BrokerError, match="carol's permission bible is switched off"):
         b.propose_bible("mgr-carol", "carol", RULES)
     # a bible kept from before, flag off now: requests go straight to the member
     on = C.Broker(tmp_path / "x", HUMANS, AGENTS2)
