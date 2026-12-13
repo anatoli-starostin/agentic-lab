@@ -5,7 +5,9 @@ conversation as they arrive (by code, verbatim, no LLM); when a task starts wait
 human's approval, the conversation is told where to look; when its worker can't be
 reached for a while (its machine stopped...), the conversation is told once, and again
 when it's back; when it finishes, the manager agent gets a message about it and writes the
-wrap-up for the member.
+wrap-up for the member. A watchdog: a task running with no new progress, or waiting on a long
+run whose log stopped growing, for STALL_S gives the manager a turn to look into it (it
+decides: leave it, nudge the worker, or cancel and redo), again later while nothing moves.
 """
 import asyncio
 import datetime as dt
@@ -27,6 +29,9 @@ WRAPUP_PAUSE_S = (30, 120, 600, 1800)   # between them
 REFUSED = (400, 404, 409)       # the broker's definite "no" to a registration
 REGISTER_PAUSE_MAX_S = 600      # retries back off up to this
 QUIET_NOTICE_S = 120            # a worker unreachable this long is said in the conversation
+STALL_S = 15 * 60               # watchdog: no news from a task this long, its manager looks
+CHECKIN_AFTER = (15 * 60, 30 * 60, 60 * 60)     # then again after these, while nothing moves
+_checking = set()               # task ids whose watchdog turn is running
 
 
 async def _wrapup(state, finished, post, conv, t, view):
@@ -57,13 +62,81 @@ async def _wrapup(state, finished, post, conv, t, view):
         _wrapping.discard(t.task_id)
 
 
+def _ts(iso):
+    try:
+        return dt.datetime.fromisoformat(iso).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def stalled(t, view, st, total, now=None):
+    """Why task `t` looks stuck (None if it doesn't), and the marks it's judged by updated:
+    running with no new progress line for STALL_S, or waiting while every active run's log
+    has stopped growing for STALL_S (a worker too old to say when a log changed: not
+    judged)."""
+    now = time.time() if now is None else now
+    if st not in ("running", "waiting"):
+        t.quiet_since, t.checkins, t.checkin_next = 0.0, 0, 0.0
+        return None
+    active = [r for r in view.get("runs") or [] if r.get("state") in ("starting", "running")]
+    logs = [_ts(r.get("log_updated")) for r in active]
+    mark = max((x for x in logs if x), default=None)
+    log_mark = f"{mark:.0f}" if mark else ""
+    if (not t.quiet_since or total != t.quiet_seen or st != t.state
+            or (st == "waiting" and log_mark != t.quiet_log)):
+        t.quiet_since, t.quiet_seen, t.quiet_log = now, total, log_mark
+        t.checkins, t.checkin_next = 0, 0.0
+        return None
+    if st == "running" and now - t.quiet_since >= STALL_S:
+        return f"no new progress line for {int((now - t.quiet_since) // 60)} min"
+    if (st == "waiting" and active and all(logs) and now - mark >= STALL_S):
+        return (f"its long run's log hasn't grown for {int((now - mark) // 60)} min, while "
+                "the run is still on")
+    return None
+
+
+def checkin_prompt(task, view, why):
+    """The turn the watchdog gives the manager about a task that looks stuck."""
+    lines = [f"[lab] Watchdog: task {task.task_id} on {task.worker} (for {task.requester}) "
+             f"is {view.get('state')}, and {why}."]
+    prog = view.get("progress") or []
+    if prog:
+        lines.append("Its latest progress: " + "; ".join(
+            f"{p.get('at', '')[11:16]} {p.get('message')}" for p in prog[-3:]))
+    w = view.get("waiting") or {}
+    if w.get("note"):
+        lines.append(f"It's waiting on: {w['note']}")
+    for r in view.get("runs") or []:
+        if r.get("state") in ("starting", "running"):
+            tail = "\n".join((r.get("log_tail") or "").splitlines()[-8:])
+            lines.append(f"Run {r.get('id')} ({r.get('name')}), {r.get('state')} since "
+                         f"{r.get('started')}, log last changed {r.get('log_updated')}:\n"
+                         + tail)
+    lines.append("Look into it (task_status, task_result). If it's fine (a long step, a slow "
+                 "phase, a run that logs rarely), reply exactly <silent>. If it's stuck, act: "
+                 "note_to_task to unstick the worker, or cancel_task and submit it again, "
+                 "within what the member asked for. Tell the member only if they need to "
+                 "know or decide something, in a line or two.")
+    return "\n".join(lines)
+
+
+async def _checkin(state, checkin, conv, t, view, why):
+    try:
+        await checkin(conv, t, view, why)
+    except Exception:
+        log.exception("watchdog turn for %s failed", t.task_id)
+    finally:
+        _checking.discard(t.task_id)
+
+
 async def check_once(state, workers, post, finished, mention=lambda human: human,
-                     background=False, register=None):
+                     background=False, register=None, checkin=None):
     """One round. `post(conv, text)` posts in a conversation; `finished(conv, task, view)`
     hands a finished task to the agent; `mention(human)` renders a human for Slack;
     `register(task)` registers a task with the broker (retried until it works).
     `background`: run each wrap-up (a whole agent turn) on its own, so a long one never
-    holds up the other tasks' progress."""
+    holds up the other tasks' progress. `checkin(conv, task, view, why)`: the manager's turn
+    about a task that looks stuck (the watchdog, `stalled`)."""
     for t in state.open_tasks():
         if t.task_id in _wrapping or t.wrapup_next > time.time():
             continue
@@ -135,6 +208,21 @@ async def check_once(state, workers, post, finished, mention=lambda human: human
             t.approval_noted = True
         elif st == "running":
             t.approval_noted = False
+        why = stalled(t, view, st, total)
+        if why and checkin is not None and t.task_id not in _checking and \
+                time.time() >= t.checkin_next:
+            t.checkin_next = time.time() + CHECKIN_AFTER[min(t.checkins,
+                                                             len(CHECKIN_AFTER) - 1)]
+            t.checkins += 1
+            _checking.add(t.task_id)
+            log.info("watchdog: %s %s", t.task_id, why)
+            job = _checkin(state, checkin, conv, t, view, why)
+            if background:
+                task = asyncio.create_task(job)
+                _wrapups.add(task)
+                task.add_done_callback(_wrapups.discard)
+            else:
+                await job
         t.state = st
         if st in TERMINAL:
             _wrapping.add(t.task_id)
@@ -170,12 +258,12 @@ async def _unreachable(state, post, mention, t):
 
 
 async def follow(state, workers, post, finished, stop: asyncio.Event, mention=None,
-                 register=None):
+                 register=None, checkin=None):
     while not stop.is_set():
         try:
             await check_once(state, workers, post, finished,
                              mention or (lambda human: human), background=True,
-                             register=register)
+                             register=register, checkin=checkin)
         except Exception:
             log.exception("follow-up round failed")
         try:

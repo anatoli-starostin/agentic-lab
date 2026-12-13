@@ -224,6 +224,14 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   characters (attachments aren't downloaded). They come before the new message, marked as
   missed, and are answered in the one reply. A DM it has never seen a message in has
   nothing to catch up on; channel threads aren't caught up on.
+- **Following its tasks** (`manager/followup.py`, every 8 s, code, no LLM): new progress
+  lines posted in the task's conversation, a wait for an approval and an unreachable worker
+  said, and a turn for the wrap-up when it ends. **Watchdog**: a task running with no new
+  progress line for 15 min, or waiting on long runs whose logs have all stopped growing for
+  15 min (the run view's `log_updated`), gets its manager a turn with what's known (latest
+  progress, the runs' log tails): it leaves it (`<silent>`), nudges the worker
+  (`note_to_task`) or cancels and redoes it, and tells the member only what they need. Again
+  after 15, 30, then every 60 min while nothing moves; anything moving starts it over.
 - Attached to a human **for tokens**; **access** `dedicated` (its member gets everything;
   other members are **guests**) or `shared` (every member gets everything, with a
   separate memory per member, enforced in code).

@@ -46,6 +46,11 @@ class TrackedTask:
     register_next: float = 0.0          # retried not before this
     unreachable_since: float = 0.0      # the worker hasn't answered since (time.time())
     unreachable_noted: bool = False     # and the conversation has been told
+    quiet_since: float = 0.0            # no news from it since (time.time()), watchdog
+    quiet_seen: int = -1                # the progress total / run log time last seen
+    quiet_log: str = ""
+    checkins: int = 0                   # watchdog turns since it last moved
+    checkin_next: float = 0.0           # the next one not before this
 
 
 class ManagerState:

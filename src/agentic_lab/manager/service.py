@@ -33,7 +33,7 @@ from ..worker.runner import NoChannelApprover
 from ..worker.service import _read_secret
 from ..worker.usage import UsageLog, probe_loop, probe_now
 from .brain import TURN_BUDGET_S, Brain, guest_notice
-from .followup import finished_prompt, follow, ready_prompt
+from .followup import checkin_prompt, finished_prompt, follow, ready_prompt
 from .memory import Memory
 from .state import Conversation, ManagerState
 from .tools import BrokerClient, SecretaryClient
@@ -329,6 +329,15 @@ class Manager:
         reply = await self._turn(conv, member, private, ready_prompt(text, ok))
         await self.post(conv, reply)
 
+    async def checkin(self, conv, task, view, why):
+        """The watchdog's turn about a task that looks stuck (followup.stalled): the manager
+        looks into it and acts, or stays silent; what it says is posted."""
+        private = conv.channel.startswith("D")
+        reply = await self._turn(conv, task.requester, private,
+                                 checkin_prompt(task, view, why))
+        if reply and reply.strip() != SILENT:
+            await self.post(conv, reply)
+
     async def finished(self, conv, task, view):
         """The wrap-up of a finished task (posted by the follow-up, which retries a failed
         post without a new turn)."""
@@ -414,7 +423,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
              len(members))
     GH.start(lab, agent_id, stop)       # a GitHub App identity: keep its token fresh
     follower = asyncio.create_task(follow(
-        state, workers, mgr.post, mgr.finished, stop, mention=mgr.mention,
+        state, workers, mgr.post, mgr.finished, stop, mention=mgr.mention, checkin=mgr.checkin,
         register=(lambda t: broker.register_task(t.worker, t.task_id, t.requester))
         if broker is not None else None))
     status_server = None
