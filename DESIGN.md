@@ -593,7 +593,7 @@ continuations, `#` notes. Empty: the member decides everything.
   answer fails the check, or it's too slow) is closed at once (`auto`), not asked: the agent
   is told why and to do it a way the bible covers or report it, the manager gets a turn at
   once in the conversation it came from (to rework it within the bible, or leave it for the
-  member), Lab Approvals lists it in the hourly message. Clauses marked `auto`
+  member), Lab Approvals shows it in full, saying why it wasn't run. Clauses marked `auto`
   hold only then (checked by the broker). Requests beyond any bible still go to the member.
 - **Why, for the agents.** When the member was asked, the agent's answer (denied, or no
   answer in time) says why the bible didn't settle it, so its report carries the reason; and
@@ -611,10 +611,11 @@ continuations, `#` notes. Empty: the member decides everything.
   context, raw answer, outcome) in `<state>/judgements/<request>.json` for 30 days.
 - **Limits no bible lifts** (always the member's): another member's agent, credentials or
   the lab's configuration in what would run, a request too long to show in full.
-- **Lab Approvals** shows what was decided under the bible in one message per hour per
-  member, updated in place (agent, what, clause, scope), with **Revoke** for the grants it
-  gave (the bible stays); an `always` grant, or a clause with `tell me`, in a message of its
-  own at once. Grants show "given by <manager> (bible clause N)"; `always` ones last until
+- **Lab Approvals** shows each request decided under the bible in a message of its own, at
+  once and in full, as a request the member answered (what, why, the task, the command),
+  with the clause, its quote, the judge's reason, and **Revoke** for the grants it gave (the
+  bible stays). (Until 2026-12-13: one summary line each in an hourly message, too little to
+  tell what was run.) Grants show "given by <manager> (bible clause N)"; `always` ones last until
   revoked.
 
 ### 6.4 Secrets

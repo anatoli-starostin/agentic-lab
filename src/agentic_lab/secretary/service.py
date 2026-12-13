@@ -1066,7 +1066,7 @@ class Secretary:
                     + (f"; {d['note']}" if d.get("note") else "") + "): their manager "
                     "decides by their permission bible, its \"auto\" clauses apply, and a "
                     "request it doesn't settle isn't run (the agent is told why; it shows in "
-                    "Lab Approvals' hourly summary) instead of waiting for them.")
+                    "Lab Approvals) instead of waiting for them.")
         else:
             text = (f"{self._name(member)}'s auto mode is off{until_txt} ({src}): a request "
                     "their bible doesn't settle waits for them in Lab Approvals.")

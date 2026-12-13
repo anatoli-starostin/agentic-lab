@@ -184,58 +184,63 @@ def decided_blocks(req: Request):
         if d.get("note") and action == "deny":
             blocks.append(_plain(d["note"][:500]))
         return blocks
+    # the whole request stays, with the decision in place of the buttons
+    blocks = [*_details(req, pending=False), {"type": "divider"}]
+    if _by_bible(req):
+        return blocks + _bible_decision(req)
     line = LABELS.get(action, action)
     if action in ("hour", "task") and d.get("grants"):
         line += f": {_grant_text(d['grants'])}"
     by = f" by {d['by']}" if d.get("by") else ""
-    # the whole request stays, with the decision in place of the buttons
-    blocks = [*_details(req, pending=False), {"type": "divider"}, _plain(f"{line}{by}")]
+    blocks.append(_plain(f"{line}{by}"))
     if d.get("note"):
         blocks.append(_plain(d["note"][:500]))
     return blocks
 
 
-def _by_bible(req):
-    """Decided under a bible, or not settled by it in auto mode (#133): shown in the hourly
-    message, not one of its own."""
-    d = req.decision or {}
-    return str(d.get("by") or "").startswith("manager:") or d.get("action") == "auto"
-
-
-def bible_line(req):
-    """One request decided under a bible, for the hourly message."""
+def _bible_decision(req):
+    """How a request was decided under the member's bible (#133): by which clause, the
+    judge's reason, the grants (with Revoke); or, in auto mode, why it wasn't run."""
     d = req.decision or {}
     b = d.get("bible") or {}
-    what = (req.about or {}).get("what") or req.detail[:80]
+    a = (req.judge or {}).get("answer") or {}
     if d.get("action") == "auto":
-        why = str((req.judge or {}).get("problem") or "")
-        return (f"🤖 not run (auto mode) · *{_escape(_bare(req.agent))}*: "
-                f"{_escape(_bare(what))[:120]}" + (f" · {_escape(why)[:200]}" if why else ""))
-    head = "⛔ denied" if d.get("action") == "deny" else "✅ approved"
-    scope = "" if d.get("action") == "deny" else f", {b.get('scope') or 'once'}"
-    tail = " · *revoked*" if d.get("revoked") else ""
-    return (f"{head} · *{_escape(_bare(req.agent))}*: {_escape(_bare(what))[:120]} "
-            f"· clause {b.get('clause')}{scope}{tail}")
-
-
-def digest_blocks(reqs, title):
-    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": title}}]
-    for r in reqs:
-        sec = {"type": "section", "text": {"type": "mrkdwn", "text": bible_line(r)}}
-        d = r.decision or {}
-        if d.get("grants") and not d.get("revoked"):
-            sec["accessory"] = {"type": "button", "action_id": "revoke",
-                                "text": {"type": "plain_text", "text": "Revoke"},
-                                "value": f"{r.id}|revoke"}
-        blocks.append(sec)
+        why = (req.judge or {}).get("problem")
+        return [_plain(LABELS["auto"] + (f": {why}" if why else "")
+                       + ". The agent was told, and your manager reworks it within the bible "
+                       "or leaves it for you.")]
+    manager = str(d.get("by") or "").removeprefix("manager:") or "your manager"
+    if d.get("action") == "deny":
+        line = f"⛔ denied by {manager} under your permission bible, clause {b.get('clause')}"
+    else:
+        line = (f"✅ approved by {manager} under your permission bible, clause "
+                f"{b.get('clause')} ({b.get('scope') or 'once'})")
+        if d.get("grants"):
+            line += f": {_grant_text(d['grants'])}"
+    if d.get("revoked"):
+        line += " · revoked"
+    sec = _plain(line)
+    if d.get("grants") and not d.get("revoked"):
+        sec["accessory"] = {"type": "button", "action_id": "revoke",
+                            "text": {"type": "plain_text", "text": "Revoke"},
+                            "value": f"{req.id}|revoke"}
+    blocks = [sec]
+    said = [f"Clause {b.get('clause')}: \u201c{a['quote'][:500]}\u201d" if a.get("quote")
+            else None, f"The judge: {a['reason'][:500]}" if a.get("reason") else None]
+    if any(said):
+        blocks.append(_plain("\n".join(x for x in said if x)))
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
-                   "Decided by your manager under your permission bible (🤖: not settled by "
-                   "it in auto mode, so not run). Revoking takes the grant back; the "
-                   "bible stays as it is (ask your manager to change it)."}]})
+                   "Revoking takes the grant back; the bible stays as it is (ask your manager "
+                   "to change it)." if d.get("grants") else
+                   "To change what your bible allows, ask your manager."}]})
     return blocks
 
 
-DIGEST_MAX = 40             # requests per hourly message (then a new one)
+def _by_bible(req):
+    """Decided under a bible, or not settled by it in auto mode (#133): never asked of the
+    member, so its message is posted already decided."""
+    d = req.decision or {}
+    return str(d.get("by") or "").startswith("manager:") or d.get("action") == "auto"
 
 
 class SlackChannel:
@@ -252,8 +257,8 @@ class SlackChannel:
             return
         if req.state == PENDING and (req.judge or {}).get("state") == "waiting":
             return                  # its manager judges it by the bible first (#133)
-        if req.state != PENDING and _by_bible(req):
-            coro = self._digest(req)
+        if req.state != PENDING and _by_bible(req) and not req.channel_ref:
+            coro = self._post_decided(req)
         else:
             coro = (self._post(req) if req.state == PENDING and not req.channel_ref
                     else self._update(req))
@@ -285,7 +290,7 @@ class SlackChannel:
 
     async def _update(self, req: Request):
         ref = req.channel_ref or self.broker.get(req.id).channel_ref
-        if not ref:
+        if not ref or ref.get("digest"):    # in an hourly message of before: left as it was
             return
         blocks = decided_blocks(req) if req.state != PENDING else request_blocks(req)
         try:
@@ -294,64 +299,21 @@ class SlackChannel:
         except Exception:
             log.exception("could not update the message for %s", req.id)
 
-    # requests decided under a bible: one message an hour per member, updated in place;
-    # "always" grants and "tell me" clauses in a message of their own, at once (#133)
-    def _digests(self):
-        import json
-        import os
-        path = os.path.join(self.broker.root, "digests.json")
+    async def _post_decided(self, req: Request):
+        """A request decided under the member's bible (#133): its own message, in full."""
+        user = self.broker.humans.get(req.human, {}).get("slack_user")
+        if not user:
+            return
         try:
-            with open(path) as f:
-                return path, json.load(f)
-        except (OSError, ValueError):
-            return path, {"messages": {}, "current": {}}
-
-    async def _digest(self, req: Request):
-        path, st = self._digests()
-        ref = req.channel_ref or self.broker.get(req.id).channel_ref
-        try:
-            if ref.get("digest"):               # already shown: e.g. revoked, update it
-                key = ref["ts"]
-            else:
-                user = self.broker.humans.get(req.human, {}).get("slack_user")
-                if not user:
-                    return
-                d = req.decision or {}
-                b = d.get("bible") or {}
-                at_once = b.get("tell") or b.get("scope") == "always"
-                hour = (d.get("at") or "")[:13]
-                cur = st["current"].get(req.human) or {}
-                msg = st["messages"].get(cur.get("ts") or "")
-                if at_once or not msg or cur.get("hour") != hour or \
-                        len(msg["items"]) >= DIGEST_MAX:
-                    im = await self.web.conversations_open(users=user)
-                    channel = im["channel"]["id"]
-                    title = (f"*Approved now under your permission bible* (clause "
-                             f"{b.get('clause')})" if at_once else
-                             f"*Decided under your permission bible* ({hour[11:13]}:00 UTC hour)")
-                    r = await self.web.chat_postMessage(
-                        channel=channel, blocks=digest_blocks([req], title),
-                        text=_escape(f"{req.agent}: decided under your permission bible"))
-                    key = r["ts"]
-                    st["messages"][key] = {"channel": channel, "title": title,
-                                           "items": [req.id]}
-                    if not at_once:
-                        st["current"][req.human] = {"hour": hour, "ts": key}
-                else:
-                    key = cur["ts"]
-                    msg["items"].append(req.id)
-                self.broker.set_channel_ref(req.id, {"channel": st["messages"][key]["channel"],
-                                                     "ts": key, "digest": True})
-                self.broker._write(path, st)
-            m = st["messages"].get(key)
-            if not m:
-                return
-            reqs = [self.broker.get(rid) for rid in m["items"]]
-            await self.web.chat_update(channel=m["channel"], ts=key,
-                                       blocks=digest_blocks(reqs, m["title"]),
-                                       text=_escape("decided under your permission bible"))
+            im = await self.web.conversations_open(users=user)
+            channel = im["channel"]["id"]
+            what = (req.about or {}).get("what") or req.detail[:200]
+            r = await self.web.chat_postMessage(
+                channel=channel, blocks=decided_blocks(req),
+                text=_escape(f"{req.agent}: {what} (decided under your permission bible)"))
+            self.broker.set_channel_ref(req.id, {"channel": channel, "ts": r["ts"]})
         except Exception:
-            log.exception("could not show %s in the bible summary", req.id)
+            log.exception("could not show %s, decided under the bible", req.id)
 
     # Slack -> broker
     async def _on_socket(self, client: SocketModeClient, sreq: SocketModeRequest):
