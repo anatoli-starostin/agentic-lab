@@ -8,7 +8,8 @@
     GET  /v1/pending             pending requests of its tasks (and its own)
     POST /v1/requests/{id}/context   add a note for the human: {text}
     GET  /v1/bible?member=       its permission bible for that member (#133)
-    POST /v1/bible               propose a new version: {member, text, why} -> the request
+    POST /v1/bible               propose a new version: {member, text | default: true, why}
+                                 -> the request
                                  the member decides (only their approval applies it)
     GET  /v1/judging             requests waiting for its judgement by the bible (#133)
     POST /v1/requests/{id}/judgement   {decision: approve|deny|ask, clause, quote, scope,
@@ -147,7 +148,8 @@ def app(broker: Broker, tokens: dict[str, str]):
         try:
             if request.method == "POST":
                 d = await body(request)
-                req = broker.propose_bible(mgr, str(d["member"]), str(d["text"]), d.get("why"))
+                req = broker.propose_bible(mgr, str(d["member"]), str(d.get("text") or ""),
+                                           d.get("why"), default=bool(d.get("default")))
                 return JSONResponse(req.view())
             member = request.query_params.get("member", "")
             if member not in broker.humans:
@@ -214,9 +216,26 @@ def app(broker: Broker, tokens: dict[str, str]):
         except (BrokerError, KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
+    async def auto(request: HttpRequest):
+        """Members' auto mode (#133), the secretary only: it checks who may change whose."""
+        agent = caller(request)
+        if not agent:
+            return denied()
+        if role(agent) != "secretary":
+            return denied(403, "the secretary only")
+        try:
+            if request.method == "POST":
+                d = await body(request)
+                broker.set_auto(d["human"], d.get("on"), str(d["by"]), d.get("until"),
+                                d.get("note"))
+            return JSONResponse({h: broker.auto_detail(h) for h in broker.humans})
+        except (BrokerError, KeyError, ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
     return Starlette(routes=[
         Route("/v1/overview", overview, methods=["GET"]),
         Route("/v1/timeouts", timeouts, methods=["GET", "POST"]),
+        Route("/v1/auto", auto, methods=["GET", "POST"]),
         Route("/v1/requests", submit, methods=["POST"]),
         Route("/v1/requests/{rid}", get, methods=["GET"]),
         Route("/v1/requests/{rid}/context", context, methods=["POST"]),

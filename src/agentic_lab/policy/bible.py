@@ -9,7 +9,10 @@ Plain text, strict format: numbered clauses, in order, each one of
 
 `<scope>` (ALLOW only): the most an approval under it may give: `once` (this one action),
 `task` (for the rest of the task), `<N> h` (N hours, 1 to 720) or `always`. A clause may add
-`, tell me` (`ALLOW (task, tell me): ...`): its approvals are told to the member at once.
+`, tell me` (`ALLOW (task, tell me): ...`): its approvals are told to the member at once, and
+`auto` (`ALLOW (task, auto): ...`, `DENY (auto): ...`): it applies only while the member's
+requests are in auto mode (not waiting for them: e.g. they're asleep; the broker checks it,
+not the judge).
 A clause may go on over the following lines, indented. Lines starting with `#` are notes,
 not rules. An empty bible: no rules, the member decides everything (as without one).
 
@@ -43,7 +46,8 @@ def _scope(raw, n):
 
 
 def parse(text):
-    """[{"n", "effect", "scope", "tell", "text"}] in order; BibleError if it isn't one."""
+    """[{"n", "effect", "scope", "tell", "auto", "text"}] in order; BibleError if it isn't
+    one."""
     text = (text or "").replace("\r\n", "\n").strip("\n")
     if len(text) > MAX_CHARS:
         raise BibleError(f"too long: {len(text)} characters, at most {MAX_CHARS}")
@@ -57,11 +61,12 @@ def parse(text):
             if n != len(clauses) + 1:
                 raise BibleError(f"line {i}: clause {n} out of order (expected "
                                  f"{len(clauses) + 1})")
-            scope, tell = None, False
+            scope, tell, auto = None, False, False
             if paren is not None:
                 parts = [p.strip() for p in paren.split(",")]
                 tell = "tell me" in [p.lower() for p in parts]
-                rest = [p for p in parts if p.lower() != "tell me"]
+                auto = "auto" in [p.lower() for p in parts]
+                rest = [p for p in parts if p.lower() not in ("tell me", "auto")]
                 if effect == "ALLOW":
                     if len(rest) != 1:
                         raise BibleError(f"clause {n}: ALLOW needs one scope, e.g. "
@@ -74,7 +79,7 @@ def parse(text):
             if not body.strip():
                 raise BibleError(f"clause {n}: say what it covers")
             clauses.append({"n": n, "effect": effect, "scope": scope, "tell": tell,
-                            "text": body.strip()})
+                            "auto": auto, "text": body.strip()})
         elif line[:1] in (" ", "\t") and clauses:
             clauses[-1]["text"] += " " + line.strip()
         else:

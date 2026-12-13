@@ -90,6 +90,12 @@ class Request:
         return asdict(self)
 
 
+def _digest(text):
+    """A bible's text, in short: a default changed in lab.yaml is a new bible too."""
+    import hashlib
+    return hashlib.sha256((text or "").encode()).hexdigest()[:16]
+
+
 def _answer_record(answer):
     """A judge's answer as it came (#133), kept on the request: its fields, cut to size."""
     a = answer if isinstance(answer, dict) else {}
@@ -305,9 +311,13 @@ class Broker:
     {"slack_user": ..., "timeout_s": ...}; `agents` maps an agent id to its lab.yaml entry
     (role, human, access). Both come from lab.yaml."""
 
-    def __init__(self, root, humans, agents=None, reachable=None):
+    def __init__(self, root, humans, agents=None, reachable=None, default_bible=None):
         """`reachable(agent)`: the hosts its sandbox already allows (lab.yaml's standing
-        grants, its GitHub hosts, the tailnet): never offered as grants again."""
+        grants, its GitHub hosts, the tailnet): never offered as grants again.
+        `default_bible`: lab.yaml's, in force for a member who hasn't approved one."""
+        from ..policy import bible as BB
+        self.default_bible = BB.normalize(default_bible) if (default_bible or "").strip() \
+            else ""
         self.root = root
         self.humans = humans
         self.agents = agents or {}
@@ -400,6 +410,57 @@ class Broker:
                 o[human] = {"timeout_s": timeout_s, "until": until, "by": by, "at": _iso(now())}
             self._write(self._timeouts_path(), o)
         return self.timeout_for(human)
+
+    # auto mode (#133): the member's manager decides by their bible on its own; what the
+    # bible doesn't settle isn't run (the agent told why) instead of waiting for them.
+    # lab.yaml's humans.<id>.auto_mode is the default; the member turns it on or off from
+    # Slack (auto.json), for good or until a time.
+    def _auto_path(self):
+        return os.path.join(self.root, "auto.json")
+
+    def _autos(self):
+        try:
+            with open(self._auto_path()) as f:
+                return json.load(f) or {}
+        except (OSError, ValueError):
+            return {}
+
+    def auto_detail(self, human):
+        """`human`'s auto mode: {on, until, note, by, source}."""
+        o = self._autos().get(human)
+        if o and (not o.get("until") or now() < dt.datetime.fromisoformat(o["until"])):
+            return {"on": bool(o.get("on")), "until": o.get("until"), "note": o.get("note"),
+                    "by": o.get("by"), "source": f"set by {o.get('by')}"}
+        return {"on": bool((self.humans.get(human) or {}).get("auto_mode")), "until": None,
+                "note": None, "by": None, "source": "lab.yaml"}
+
+    def auto_of(self, human):
+        """{until, note} while `human`'s requests are in auto mode, else None."""
+        d = self.auto_detail(human)
+        return {"until": d["until"], "note": d["note"]} if d["on"] else None
+
+    def set_auto(self, human, on, by, until=None, note=None):
+        """Auto mode on or off for `human` (until `until`, an ISO time, then back to
+        lab.yaml's), or `on` "default": lab.yaml's from now."""
+        if human not in self.humans:
+            raise BrokerError(f"unknown human {human!r}")
+        if on not in (True, False, "default"):
+            raise BrokerError("auto mode is on, off or default")
+        if until is not None:
+            u = dt.datetime.fromisoformat(until)
+            u = u if u.tzinfo else u.replace(tzinfo=dt.timezone.utc)     # naive: UTC
+            if u <= now():
+                raise BrokerError("`until` is already past")
+            until = _iso(u)
+        with self._lock:
+            a = self._autos()
+            if on == "default":
+                a.pop(human, None)
+            else:
+                a[human] = {"on": on, "until": until, "by": by, "at": _iso(now()),
+                            "note": (str(note or "").strip()[:200] or None)}
+            self._write(self._auto_path(), a)
+        return self.auto_detail(human)
 
     def pending(self, human=None):
         out = []
@@ -503,11 +564,18 @@ class Broker:
             return []
 
     def bible(self, manager, member):
-        """The bible in force: {version, text, approved_by, at, proposed_by, why}; version
-        0 and no text when there's none (the member decides everything)."""
+        """The bible in force: {version, text, approved_by, at, proposed_by, why}. Before
+        the member approves one of their own: version 0, lab.yaml's default_bible
+        (`default`: true), or no text (the member decides everything)."""
         v = self._bible_versions(manager, member)
-        return dict(v[-1]) if v else {"version": 0, "text": "", "approved_by": None,
-                                      "at": None, "proposed_by": None, "why": None}
+        if v and v[-1].get("default"):      # they chose the lab's default: as it is now
+            return {**v[-1], "text": self.default_bible, "default": True}
+        if v:
+            return dict(v[-1])
+        return {"version": 0, "text": self.default_bible,
+                "approved_by": "the lab (its default)" if self.default_bible else None,
+                "at": None, "proposed_by": None, "why": None,
+                "default": bool(self.default_bible)}
 
     def bibles(self):
         """{manager: {member: the bible in force}} for every bible there is (admins' view)."""
@@ -531,13 +599,14 @@ class Broker:
         if req.tool == BIBLE_TOOL or not req.manager or not self.bible_on(req.human):
             return None
         b = self.bible(req.manager, req.human)
-        if not b["version"] or not b["text"].strip():
+        if not b["text"].strip():
             return None
         why = self.beyond_bibles(req)
         if why:
             return {"state": "asked", "manager": req.manager, "version": b["version"],
                     "reason": why}
         return {"state": "waiting", "manager": req.manager, "version": b["version"],
+                "digest": _digest(b["text"]),
                 "until": _iso(now() + dt.timedelta(seconds=JUDGE_S))}
 
     def beyond_bibles(self, req):
@@ -563,7 +632,9 @@ class Broker:
                 out.append({**{k: r.view()[k] for k in ("id", "agent", "task_id", "human",
                                                           "tool", "detail", "violations",
                                                           "options", "about", "created")},
-                            "bible": {"version": b["version"], "text": b["text"]},
+                            "bible": {"version": b["version"], "text": b["text"],
+                                      "default": bool(b.get("default"))},
+                            "facts": {"auto": self.auto_of(r.human)},
                             "now": _iso(now())})
         return out
 
@@ -588,7 +659,8 @@ class Broker:
             clause, problem = None, None
             if decision not in ("approve", "deny"):
                 problem = reason or "the bible doesn't settle it"
-            elif b["version"] != j.get("version") or not b["text"].strip():
+            elif b["version"] != j.get("version") or not b["text"].strip() or (
+                    j.get("digest") and j["digest"] != _digest(b["text"])):
                 problem = "the bible changed while it was being judged"
             else:
                 try:
@@ -604,6 +676,9 @@ class Broker:
                 elif len(quote) < 8 or quote.lower() not in " ".join(
                         clause["text"].split()).lower():
                     problem = f"its quote isn't the words of clause {clause['n']}"
+                elif clause.get("auto") and not self.auto_of(req.human):
+                    problem = (f"clause {clause['n']} applies only in auto mode, and it's "
+                               "off")
             if problem:
                 self._ask_member(req, f"{manager} didn't decide it by your bible: {problem}",
                                  problem)
@@ -671,6 +746,11 @@ class Broker:
         timeout = self.timeout_for(req.human)[0]
         if req.expires and timeout:
             req.expires = _iso(t + dt.timedelta(seconds=int(timeout)))
+        auto = self.auto_of(req.human)
+        if auto:                # auto mode: not waiting for them; closed now, agent told why
+            req.state = DECIDED
+            req.decision = {"action": "auto", "by": None, "at": _iso(t), "note": None,
+                            "auto": auto}
         self._save(req)
         self._judging.discard(req.id)
 
@@ -709,9 +789,10 @@ class Broker:
         self._notify(req)
         return req
 
-    def propose_bible(self, manager, member, text, why=None) -> Request:
+    def propose_bible(self, manager, member, text, why=None, default=False) -> Request:
         """A manager proposes a new version of its member's bible: a request to the member
-        (the change in full), which takes effect only when they approve it."""
+        (the change in full), which takes effect only when they approve it. `default`: the
+        lab's default bible instead of a text (it then follows lab.yaml's changes)."""
         from ..policy import bible as BB
         if (self.agents.get(manager) or {}).get("role") != "manager":
             raise BrokerError("only a manager has a bible")
@@ -721,13 +802,20 @@ class Broker:
         if not self.bible_on(member):
             raise BrokerError(f"permission bibles aren't switched on for {member} (lab.yaml: "
                               "humans.<id>.permission_bible)")
-        try:
-            text = BB.normalize(text)
-        except BB.BibleError as e:
-            raise BrokerError(f"not a valid bible: {e}") from None
         cur = self.bible(manager, member)
-        if text == cur["text"]:
-            raise BrokerError("that's the bible already in force: no change")
+        if default:
+            if not self.default_bible:
+                raise BrokerError("this lab has no default bible (lab.yaml: default_bible)")
+            if cur.get("default"):
+                raise BrokerError("the lab's default is the bible in force already")
+            text = self.default_bible
+        else:
+            try:
+                text = BB.normalize(text)
+            except BB.BibleError as e:
+                raise BrokerError(f"not a valid bible: {e}") from None
+            if text == cur["text"] and not cur.get("default"):
+                raise BrokerError("that's the bible already in force: no change")
         timeout = self.timeout_for(member)[0]
         t = now()
         why = (str(why or "").strip() or None)
@@ -737,8 +825,11 @@ class Broker:
             violations=[], options=[], created=_iso(t),
             expires=_iso(t + dt.timedelta(seconds=int(timeout))) if timeout else None,
             manager=manager, requester_confirmed=True,
-            about={"what": "change your permission bible", "why": why and why[:500],
-                   "bible": {"base": cur["version"], "text": text}})
+            about={"what": "go back to the lab's default permission bible (it follows the "
+                           "lab's changes)" if default else "change your permission bible",
+                   "why": why and why[:500],
+                   "bible": {"base": cur["version"], "text": text,
+                             **({"default": True} if default else {})}})
         with self._lock:
             replaced = self._close_bible_proposals(manager, member, "replaced by a newer "
                                                    "proposal")
@@ -771,6 +862,7 @@ class Broker:
         v = cur["version"] + 1
         versions = self._bible_versions(req.agent, req.human) + [{
             "version": v, "text": b.get("text") or "", "approved_by": req.human,
+            **({"default": True} if b.get("default") else {}),
             "at": _iso(now()), "proposed_by": req.agent, "why": (req.about or {}).get("why"),
             "request": req.id}]
         path = self._bible_path(req.agent, req.human)

@@ -118,12 +118,37 @@ class Manager:
         task = f", task {item['task_id']}" if item.get("task_id") else ""
         until = (f" (it times out at {judge['expires'][11:16]} UTC)"
                  if judge.get("expires") else "")
+        where = (f"{item.get('human')}'s requests are in auto mode, so it wasn't run (the "
+                 "agent was told). Rework it so the bible covers it, or leave it for them"
+                 if judge.get("auto") else f"it's waiting for them in Lab Approvals{until}")
         note = (f"[lab] {_now()[11:16]} UTC: {item.get('agent')}'s request ("
                 f"{about.get('what') or item.get('tool')}{task}) wasn't settled by "
-                f"{item.get('human')}'s permission bible, so it's waiting for them in Lab "
-                f"Approvals{until}. Why: {judge.get('problem') or judge.get('reason')}")
+                f"{item.get('human')}'s permission bible, so {where}. Why: "
+                f"{judge.get('problem') or judge.get('reason')}")
+        if judge.get("auto"):       # nobody else will come by: a turn now, not the next one
+            task = asyncio.create_task(self._auto_turn(conv, item.get("human"), note))
+            self._background = getattr(self, "_background", set())
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+            return
         conv.lab_notes = (conv.lab_notes + [note[:1500]])[-LAB_NOTES_MAX:]
         self.state.save()
+
+    async def _auto_turn(self, conv, member, note):
+        """In auto mode a request the bible didn't settle wasn't run, and nobody waits for
+        the member: the manager gets a turn at once to rework it within their bible (or
+        leave it for them), rather than at the conversation's next turn."""
+        try:
+            private = conv.channel.startswith("D")
+            reply = await self._turn(conv, member, private, note + (
+                "\n\nAuto mode: the member isn't waiting on this. If the work can go on in a "
+                "way their bible covers (e.g. the step of their plan it skipped), have the "
+                "worker do that now (note_to_task, or a new task); otherwise leave it for "
+                "them. Say in a line what you did, or reply exactly <silent>."))
+            if reply and reply.strip() != SILENT:
+                await self.post(conv, reply)
+        except Exception:
+            log.exception("auto mode turn in %s failed", conv.key)
 
     async def judge_context(self, item):
         """What a request's judge reads besides the bible (#133): the task's full instruction
@@ -140,8 +165,37 @@ class Manager:
         read = getattr(self.slack, "for_judge", None)
         lines = []
         if conv is not None and read is not None:
-            lines = await read(conv.channel, conv.thread_ts, f"{time.time():.6f}")
-        return {"instruction": instruction, "conversation": lines}
+            lines = await read(conv.channel, conv.thread_ts, f"{time.time():.6f}",
+                               member=item.get("human"))
+        facts = self.member_facts(item.get("human"))
+        try:                # the GitHub repositories it touches, from GitHub (repos.py)
+            from . import repos
+            found = await repos.facts(" ".join(
+                [str(item.get("detail") or "")]
+                + [str(o.get("value")) for o in item.get("options") or []]))
+            if found:
+                facts = {**facts, "github": found}
+        except Exception as e:
+            log.debug("GitHub facts for %s: %s", item.get("id"), e)
+        return {"instruction": instruction, "conversation": lines, "facts": facts}
+
+    def member_facts(self, member):
+        """The lab's facts about `member` for a judge (#133): their machines (the hosts of
+        their own workers, shared VMs aside) and the shared VMs they hold now (the
+        secretary's last word). From lab.yaml and the secretary, never from an agent."""
+        lab = getattr(self, "lab", None)
+        if lab is None or not member:
+            return {}
+        machines = []
+        for w, a in lab.agents.items():
+            host = a.get("host")
+            if (a.get("role") == "worker" and a.get("human") == member and host
+                    and a.get("access", "dedicated") == "dedicated"
+                    and not lab.pool_of(host) and host not in machines):
+                machines.append(host)
+        held = [r.get("host") for r in (getattr(self, "pool", None) or {}).get("rows") or []
+                if r.get("member") == member and r.get("host")]
+        return {"machines": machines, "shared_vms": held}
 
     def activity(self):
         """What the secretary judges this manager's idleness by (#70): when it started, its

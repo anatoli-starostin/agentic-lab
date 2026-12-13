@@ -34,7 +34,8 @@ def humans_from_lab(lab):
         dm = next((c for c in h.get("channels") or [] if c.get("type") == "slack_dm"), {})
         out[hid] = {"slack_user": h.get("slack_user"),
                     "timeout_s": dm.get("timeout_s", DEFAULT_TIMEOUT_S),   # None: no timeout
-                    "permission_bible": bool(h.get("permission_bible"))}  # #133
+                    "permission_bible": bool(h.get("permission_bible")),  # #133
+                    "auto_mode": bool(h.get("auto_mode"))}
     return out
 
 
@@ -67,7 +68,7 @@ async def serve(lab_path, host, port):
         net = (lab.agent_settings(agent).get("sandbox") or {}).get("network") or {}
         return net.get("allowedDomains") or ()
     broker = Broker(os.path.expanduser(STATE), humans_from_lab(lab), lab.agents,
-                    reachable=reachable)
+                    reachable=reachable, default_bible=lab.data.get("default_bible"))
     tokens = tokens_from(lab, _read_secret(f"{CONFIG}/agent-tokens.yaml")
                          or _read_secret(f"{CONFIG}/worker-tokens.yaml"))
     slack_env = _env_file(_read_secret(f"{CONFIG}/slack.env"))

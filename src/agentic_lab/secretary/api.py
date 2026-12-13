@@ -9,6 +9,9 @@ things the member could ask the secretary in Slack, without switching to it.
     POST /v1/model        {"member", "action": "status" | "set" | "reset", "agent"?,
                            "which"?, "model"?, "hours"?, "until"?}: the Claude model of the
                            member's agents (#135), as if they had asked in Slack
+    POST /v1/auto         {"member", "action": "status" | "on" | "off" | "default",
+                           "until"?, "hours"?, "note"?}: the member's auto mode, for their
+                           permission bible (#133); the member is told when it changes
 
 `conv`: the manager's conversation asking. A power-on answers at once with an ETA, and the
 secretary tells the manager (its /v1/ready) when each machine is ready or failed, for that
@@ -146,6 +149,25 @@ def app(sec, tokens):
         text = await sec.model(action, body["member"], asked_by=body["member"], **args)
         return JSONResponse({"text": text})
 
+    async def auto(request):
+        m, body, bad = await checked(request)
+        if bad:
+            return bad
+        action = body.get("action", "status")
+        if action not in ("status", "on", "off", "default"):
+            return JSONResponse({"error": "action must be status, on, off or default"},
+                                status_code=400)
+        until, hours, note = body.get("until"), body.get("hours"), body.get("note")
+        if any(v is not None and not isinstance(v, str) for v in (until, note)) or (
+                hours is not None and not isinstance(hours, (int, float))):
+            return JSONResponse({"error": "until, note: text; hours: a number"},
+                                status_code=400)
+        log.info("%s asks auto mode %s for %s", m, action, body["member"])
+        text = await sec.auto_mode(body["member"], action, until=until, hours=hours,
+                                   note=note, asked_by=body["member"], via=m)
+        return JSONResponse({"text": text})
+
     return Starlette(routes=[Route("/v1/power", power, methods=["POST"]),
                              Route("/v1/shared_vms", shared_vms, methods=["POST"]),
-                             Route("/v1/model", model, methods=["POST"])])
+                             Route("/v1/model", model, methods=["POST"]),
+                             Route("/v1/auto", auto, methods=["POST"])])
