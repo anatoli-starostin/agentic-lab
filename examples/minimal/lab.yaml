@@ -91,4 +91,4 @@ onboarding:
 credentials:
   - {name: slack/mgr-alice, host: mgr-vm-01, agent: mgr-alice, expires: null}
   - {name: claude/alice-seat-token, host: gpu-a, expires: 2027-10-01}
-  - {name: github/bot-pat, host: gpu-a, expires: 2026-12-11, scope: repo}
+  - {name: github/bot-pat, host: gpu-a, expires: 2027-09-11, scope: repo}
