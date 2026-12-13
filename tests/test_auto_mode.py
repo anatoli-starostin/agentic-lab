@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from agentic_lab.broker import core as C
-from agentic_lab.broker.slack import _by_bible, bible_line
+from agentic_lab.broker.slack import _by_bible, decided_blocks
 from agentic_lab.manager import judge as J
 from agentic_lab.policy import bible as BB
 from agentic_lab.worker.approver import _explain
@@ -91,7 +91,8 @@ def test_in_auto_mode_what_the_bible_doesnt_settle_isnt_run(lab):
     assert msg.startswith("The human's requests are in auto mode")
     assert "It was checked against their permission bible, which didn't settle it: no " \
            "clause for this host" in msg
-    assert _by_bible(req) and "🤖 not run (auto mode)" in bible_line(req)
+    shown = str(decided_blocks(req))
+    assert _by_bible(req) and "🤖 not run: auto mode" in shown and "no clause for this host" in shown
     # an approval under the bible is unchanged
     r2 = ask(lab)
     lab.judgement(r2.id, "mgr-alice", {"decision": "approve", "clause": 1, "quote": Q1})

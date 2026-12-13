@@ -483,7 +483,7 @@ class CountingWeb:
         self.calls.append(("ephemeral", kw))
 
 
-def test_lab_approvals_waits_then_summarises_or_asks(lab):
+def test_lab_approvals_waits_then_shows_each_or_asks(lab):
     ch = _channel(lab)
     ch.web = CountingWeb()
 
@@ -494,24 +494,25 @@ def test_lab_approvals_waits_then_summarises_or_asks(lab):
         assert ch.web.calls == []                       # judged first: nobody asked yet
         lab.judgement(r1.id, "mgr-alice", {"decision": "approve", "clause": 1, "quote": Q1})
         await asyncio.sleep(0.05)
+        # each one: a message of its own, at once, with the whole request and the clause
         posts = [c for c in ch.web.calls if c[0] == "post"]
-        assert len(posts) == 1 and "Decided under your permission bible" in str(posts[0])
+        assert len(posts) == 1
+        shown = str(posts[0][1]["blocks"])
+        assert "approved by mgr-alice under your permission bible, clause 1" in shown
+        assert "wanted to" in shown and "Exactly what it asked to do" in shown
+        assert "pypi.org/simple/numpy" in shown and Q1 in shown
         r2 = ask(lab)
         lab.judgement(r2.id, "mgr-alice", {"decision": "approve", "clause": 1, "quote": Q1,
                                            "scope": "task"})
         await asyncio.sleep(0.05)
-        # same hour: the same message, updated, now with both (and a Revoke for the grant)
-        assert len([c for c in ch.web.calls if c[0] == "post"]) == 1
-        last = [c for c in ch.web.calls if c[0] == "update"][-1][1]
-        assert last["ts"] == "1.0" and str(last["blocks"]).count("approved") == 2
-        assert "Revoke" in str(last["blocks"])
-        # an "always" grant: a message of its own, at once
+        posts = [c for c in ch.web.calls if c[0] == "post"]
+        assert len(posts) == 2 and "Revoke" in str(posts[1][1]["blocks"])
         r3 = ask(lab, inp=HOSTED, violations=HOSTED_V)
         lab.judgement(r3.id, "mgr-alice", {"decision": "approve", "clause": 1, "quote": Q1,
                                            "scope": "always"})
         await asyncio.sleep(0.05)
         posts = [c for c in ch.web.calls if c[0] == "post"]
-        assert len(posts) == 2 and "Approved now" in str(posts[1])
+        assert len(posts) == 3 and "(always)" in str(posts[2][1]["blocks"])
         # Revoke clicked by alice: the grant goes, the message says so
         await ch._on_socket(FakeSocketClient(), FakeSocketRequest("interactive", {
             "type": "block_actions", "user": {"id": "U-ALICE"}, "channel": {"id": "D-ALICE"},
