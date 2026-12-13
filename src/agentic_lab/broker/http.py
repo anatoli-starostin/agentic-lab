@@ -8,7 +8,8 @@
     GET  /v1/pending             pending requests of its tasks (and its own)
     POST /v1/requests/{id}/context   add a note for the human: {text}
     GET  /v1/bible?member=       its permission bible for that member (#133)
-    POST /v1/bible               propose a new version: {member, text, why} -> the request
+    POST /v1/bible               propose a new version: {member, text | default: true, why}
+                                 -> the request
                                  the member decides (only their approval applies it)
     GET  /v1/judging             requests waiting for its judgement by the bible (#133)
     POST /v1/requests/{id}/judgement   {decision: approve|deny|ask, clause, quote, scope,
@@ -147,7 +148,8 @@ def app(broker: Broker, tokens: dict[str, str]):
         try:
             if request.method == "POST":
                 d = await body(request)
-                req = broker.propose_bible(mgr, str(d["member"]), str(d["text"]), d.get("why"))
+                req = broker.propose_bible(mgr, str(d["member"]), str(d.get("text") or ""),
+                                           d.get("why"), default=bool(d.get("default")))
                 return JSONResponse(req.view())
             member = request.query_params.get("member", "")
             if member not in broker.humans:

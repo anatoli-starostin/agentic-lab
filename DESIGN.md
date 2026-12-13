@@ -529,9 +529,14 @@ agent's service ◄── decision ─── broker (its own token, over the tai
 **Permission bibles** (#133, `policy/bible.py`): each manager has, per member, a bible: the
 exact rules by which it may decide that member's requests itself. Strict text, numbered
 clauses in order: `ALLOW (<scope>): ...` (scope `once`, `task`, `<N> h` or `always`, the
-most an approval under it may give; `, tell me`: told at once), `DENY: ...`, `ASK: ...`
-(the member decides, whatever else applies); indented continuations, `#` notes. Empty: the
-member decides everything.
+most an approval under it may give; `, tell me`: told at once; `, auto`: only in auto
+mode, below), `DENY: ...`, `ASK: ...` (the member decides, whatever else applies); indented
+continuations, `#` notes. Empty: the member decides everything.
+- **The lab's default.** `lab.yaml`'s `default_bible` (checked like any bible) is in force,
+  as version 0, for a member who hasn't approved one of their own; their first approved
+  proposal is v1. A member may also go back to it (`propose_bible` with `default`, approved
+  like any change): their version then says so and follows `lab.yaml`'s changes to it. A
+  default changed while a request was being judged is a changed bible (its digest).
 - The broker keeps every version (`bibles/<manager>/<member>.json`: text, who approved it,
   when, who proposed it and why).
 - Only the member changes it: their manager drafts the whole new text (`propose_bible`) and
@@ -549,9 +554,15 @@ member decides everything.
   it in an **isolated call** (`manager/judge.py`): Opus, the member's seat, no tools, no
   session, from the bible, the request and its **context** (all marked as data): the Slack
   conversation the request came from (the task's, or the manager's own turn's; who said
-  what, its first and latest messages) and the task's full instruction. The context only
-  helps read the bible ("for a task I asked for"); it never permits anything by itself (a
-  "go ahead" in the thread counts only if a clause says so). It answers `approve`, `deny`
+  what: its first message, its latest 30 and every message of the member of the past day,
+  so what they asked for never scrolls out; trimmed others first), the task's full
+  instruction, and the **lab's facts** about the member (from lab.yaml and the secretary,
+  never an agent): their machines, the shared VMs they hold now, whether auto mode is on.
+  The context only helps read the bible ("for a task I asked for", "on one of my
+  machines"); it never permits anything by itself (a "go ahead" in the thread counts only if
+  a clause says so; the manager's words count only where a clause leaves it a choice). The
+  judge judges what the clause's words require, not the work (flags, commits, estimates).
+  It answers `approve`, `deny`
   or `ask` with the clause, its exact words and a scope. The broker then **checks** it: the
   bible in force (same version), a clause that exists and says ALLOW (approve) or DENY
   (deny), its words quoted as they are, a scope within the clause's (`once` for long runs,
@@ -559,6 +570,15 @@ member decides everything.
   as usual, told why the bible didn't settle it (and, when its answer failed the check,
   what it cited). Their timeout, if they set one, counts from then: the judging takes none
   of their time.
+- **Auto mode** (`broker/core.py`, `auto.json`): the member's requests are decided by their
+  bible alone, nobody waits for them (e.g. while they sleep). Default per member in
+  `lab.yaml` (`humans.<id>.auto_mode`); the member turns it on or off from Slack, for good
+  or until a time (secretary tool `auto_mode`; their manager asks the secretary for them,
+  and they're told). In auto mode a request the bible doesn't settle (the judge asks, its
+  answer fails the check, or it's too slow) is closed at once (`auto`), not asked: the agent
+  is told why and to do it a way the bible covers or report it, the manager's conversation
+  gets a `[lab]` note, Lab Approvals lists it in the hourly message. Clauses marked `auto`
+  hold only then (checked by the broker). Requests beyond any bible still go to the member.
 - **Why, for the agents.** When the member was asked, the agent's answer (denied, or no
   answer in time) says why the bible didn't settle it, so its report carries the reason; and
   the manager's conversation the request came from gets a `[lab]` note at its next turn
@@ -980,6 +1000,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-12-08 | **Members choose their agents' model from Slack** (#135): an override the secretary keeps and pushes (lab.yaml stays the default), from the next task or turn, never mid-session; allowed models listed in lab.yaml. |
 | 2026-12-09 | **A manager can steer a running task** (`note_to_task`, #123): a note on the task, delivered after the worker's current step, rather than cancel-and-resubmit or a follow-up task. |
 | 2026-12-09 | **Permission bibles** (#133): a manager decides its member's requests by the member's own exact rules, which only the member changes (approving its manager's proposal in Lab Approvals). Judged in an isolated Opus call, checked in code (quoted clause, scope), anything unsure goes to the member; switched on per member in lab.yaml. |
+| 2026-12-13 | **Bibles after a trial** (#133): the judge sees all the member's messages of the past day and the lab's facts (their machines, held shared VMs) and judges the clause, not the work; **auto mode** (decided by the bible alone, nobody waits; `auto` clauses); the lab's **default bible** in lab.yaml. |
 
 ## 14. Open questions
 

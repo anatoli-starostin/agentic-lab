@@ -69,9 +69,9 @@ class BrokerClient:
     async def judgement(self, rid, answer):
         return await self._req("POST", f"/v1/requests/{rid}/judgement", json=answer)
 
-    async def propose_bible(self, member, text, why=None):
+    async def propose_bible(self, member, text, why=None, default=False):
         return await self._req("POST", "/v1/bible", json={"member": member, "text": text,
-                                                          "why": why})
+                                                          "why": why, "default": default})
 
 
 class SecretaryClient:
@@ -410,6 +410,10 @@ def build(ctx):
         on = ("" if b.get("on") else " Permission bibles aren't switched on for them in "
               "this lab yet (an admin does that in lab.yaml): it isn't applied, and they "
               "can't change it yet.")
+        if b.get("default"):
+            return _text("The lab's default permission bible (lab.yaml; version 0: the "
+                         "member hasn't approved one of their own, and a change you propose "
+                         "becomes their v1):" + on + "\n\n" + str(b.get("text")))
         if not b.get("version"):
             return _text("No permission bible yet (version 0): the member decides every "
                          "request themselves." + on)
@@ -423,18 +427,25 @@ def build(ctx):
           "Strict format, one clause per numbered line, in order: `1. ALLOW (<scope>): "
           "<what, exactly>`, `2. DENY: <what>`, `3. ASK: <what>`; scope: once, task, <N> h "
           "or always; add `, tell me` to be told of its approvals at once (`ALLOW (task, tell "
-          "me): ...`); continue a clause on indented lines; `#` lines are notes. Write "
-          "exactly what they asked, no more; if what they want is unclear, ask them first.",
+          "me): ...`) and `, auto` for a clause that applies only in their auto mode; "
+          "continue a clause on indented lines; `#` lines are notes. Write exactly what they "
+          "asked, no more; if what they want is unclear, ask them first. `default`: true "
+          "instead of `text`, to go back to the lab's default bible (it then follows the "
+          "lab's changes to it).",
           {"type": "object", "properties": {"text": {"type": "string"},
-                                            "why": {"type": "string"}},
-           "required": ["text"]})
+                                            "why": {"type": "string"},
+                                            "default": {"type": "boolean"}}})
     async def propose_bible(args):
         refused = _bible_refused()
         if refused:
             return _err(refused)
         try:
+            if not args.get("text") and not args.get("default"):
+                return _err("give `text` (the whole new bible) or `default`: true")
             r = await ctx.broker.propose_bible(ctx.requester, args.get("text") or "",
-                                               args.get("why"))
+                                               args.get("why"),
+                                               **({"default": True} if args.get("default")
+                                                  else {}))
         except WorkerError as e:
             return _err(e)
         b = (r.get("about") or {}).get("bible") or {}

@@ -67,7 +67,9 @@ _TOP = {"lab": (str, True), "tailnet": (str, False), "trust_tailnet": (bool, Fal
         # shared VMs' workers, described once per pool (hosts with pool: get them)
         "pools": (dict, False),
         # the Claude models members may choose for their agents from Slack (#135)
-        "models": (list, False)}
+        "models": (list, False),
+        # the permission bible of a member who hasn't approved one of their own (#133)
+        "default_bible": (str, False)}
 _HUMAN = {"name": (str, False), "slack_user": (str, False), "channels": (list, False),
           "admin": (bool, False),           # may see every agent's log in the web UI
           # how the web UI recognises them (tailscale whois): their own agents' logs
@@ -383,6 +385,13 @@ def check(lab: Lab, today: dt.date | None = None):
         from .. import agent_notes as AN
         for where, msg in AN.check_config(lab.data["agent_notes"]):
             E(where, msg)
+    if "default_bible" in lab.data:
+        from ..policy import bible as BB
+        try:
+            if not BB.parse(lab.data["default_bible"]):
+                E("default_bible", "has no clauses: leave it out instead")
+        except BB.BibleError as e:
+            E("default_bible", str(e))
 
     if lab.data.get("visibility", "private") not in ("private", "team"):
         E("visibility", "must be private (the default: members see the lab, not each "
