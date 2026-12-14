@@ -594,3 +594,26 @@ def test_switched_out_workers_are_not_listed_as_idle():
     assert "<h2>pool-1-alice" not in html and "<h2>pool-1-bob" in html
     assert "1 other member' worker here, switched out" not in html     # grammar
     assert "1 other member's worker here, switched out" in html
+
+
+def test_a_vm_whose_run_just_ended_is_released(tmp_path, monkeypatch):
+    """Seen live, often: a manager released a shared VM right after its task finished and
+    was refused, "GPU was 100% busy in the last 5 readings": the idle stop's look back
+    (75 s) still showed the run. A release goes by what's there now."""
+    sec, done, _ = secretary(tmp_path, monkeypatch,
+                             power={"pool-1": "RUNNING", "pool-2": "RUNNING",
+                                    "pool-3": "STOPPED"})
+    ask(sec, "claim", "bob", count=2)
+    assert sorted(sec.pool.of("bob")) == ["pool-1", "pool-2"]
+    sec.latest["state"]["agents"] = {"pool-1-bob": {"gpu_recent_max": 100,
+                                                    "gpu_readings": 5}}
+    assert "pool-1: released" in ask(sec, "release", "bob", host="pool-1")
+    # the GPU in use this moment, or a process on it: still kept
+    calls = sec.workers.call
+
+    async def hot(w, tool, args=None, retries=None, connect_timeout=None):
+        r = await calls(w, tool, args)
+        return {**r, "gpus": [{"util": 87}]}
+    sec.workers.call = hot
+    r = ask(sec, "release", "bob", host="pool-2")
+    assert "kept: it's busy (GPU 87% busy)" in r and done == [("off", "pool-1")]

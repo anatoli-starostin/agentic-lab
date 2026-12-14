@@ -866,13 +866,14 @@ class Secretary:
                 except Exception as e:
                     hl = None
                     log.warning("taking the lease of %s from %s: %s", h, w, e)
-                prev = (((self.latest or {}).get("state") or {}).get("agents") or {}).get(w, {})
+                # judged by what's there now: no tasks, no long runs, nothing on the GPU and
+                # 0% this moment. Not by the last readings, as the idle stop does: right
+                # after a run they still show it, and the release was refused ("GPU was
+                # 100% busy in the last 5 readings") though nothing was left to lose.
                 why = hl and P.worker_busy(self.lab.display_name(w), {
                     "queue": hl.get("tasks"), "runs": hl.get("runs"),
                     "keep_awake": hl.get("keep_awake"), "gpus": hl.get("gpus"),
-                    "gpu_processes": hl.get("gpu_processes"),
-                    "gpu_recent_max": prev.get("gpu_recent_max"),
-                    "gpu_readings": prev.get("gpu_readings")})
+                    "gpu_processes": hl.get("gpu_processes")})
                 # running, and its worker can't say what releasing it would interrupt
                 # (a VM still starting has nothing on it yet)
                 if hl is None and not force and power.get(h) == "RUNNING":
