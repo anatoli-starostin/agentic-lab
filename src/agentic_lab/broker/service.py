@@ -35,8 +35,19 @@ def humans_from_lab(lab):
         out[hid] = {"slack_user": h.get("slack_user"),
                     "timeout_s": dm.get("timeout_s", DEFAULT_TIMEOUT_S),   # None: no timeout
                     "permission_bible": bool(h.get("permission_bible")),  # #133
-                    "auto_mode": bool(h.get("auto_mode"))}
+                    "auto_mode": bool(h.get("auto_mode")),
+                    "approvals_history": bool(h.get("approvals_history"))}
     return out
+
+
+def history_url(lab):
+    """The approvals history page on the secretary's dashboard (its Home tab links to it)."""
+    try:
+        from ..secretary.service import DASHBOARD_PORT
+        sec = next(a for a, x in lab.agents.items() if x.get("role") == "secretary")
+        return f"http://{lab.address(sec)[0]}:{DASHBOARD_PORT}/approvals"
+    except Exception:
+        return None
 
 
 def tokens_from(lab, text):
@@ -76,7 +87,8 @@ async def serve(lab_path, host, port):
     channel = None
     if slack_env.get("SLACK_BOT_TOKEN") and slack_env.get("SLACK_APP_TOKEN"):
         from .slack import SlackChannel
-        channel = SlackChannel(broker, slack_env["SLACK_BOT_TOKEN"], slack_env["SLACK_APP_TOKEN"])
+        channel = SlackChannel(broker, slack_env["SLACK_BOT_TOKEN"], slack_env["SLACK_APP_TOKEN"],
+                               history_url=history_url(lab))
         await channel.start()
     else:
         log.warning("no Slack tokens: nobody can be asked, every request will time out")

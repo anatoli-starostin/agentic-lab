@@ -63,7 +63,8 @@ def for_agent(lab, agent_id):
 def approvals(lab, name="Lab Approvals"):
     return manifest(name, f"Agentic Lab {lab.name}: asks members to approve what their "
                           "agents can't do inside their sandbox.",
-                    APPROVALS_SCOPES, APPROVALS_EVENTS, interactive=True)
+                    APPROVALS_SCOPES, APPROVALS_EVENTS + ["app_home_opened"],
+                    interactive=True, home_tab=True)   # Home: the approvals history page
 
 
 def render(m):

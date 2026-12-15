@@ -11,6 +11,10 @@ Every reading shows when it was taken and which agent reported it. No external a
                           entries of shared agents (recognised by `tailscale whois`),
                           under "Right now": what it's doing (render_now)
     GET /logs/{agent}?live=1   the same for the last hour, refreshing every few seconds
+    GET /approvals        the approvals history: every request of the viewer's agents (admins:
+                          everyone's), decided by them, under their permission bible, in auto
+                          mode or by a timeout; ?days=, ?kind=, ?member= (admins)
+    POST /approvals/revoke/{rid}   the viewer takes back what one of their requests granted
 """
 import asyncio
 import datetime as dt
@@ -398,7 +402,8 @@ def _approvals(state):
             g.get("always") for g in gs) else
            f"<td class='muted small'>until {e(_clock(max(g['expires'] for g in gs)))}</td></tr>")
         for (agent, kind, value), gs in _grouped(ap.get("grants") or {}))
-    return ("<section><h2>Approvals</h2><table><tr><th>Agent</th><th>Asks</th><th>Who decides"
+    return ("<section><div class='ahead'><h2>Approvals</h2><a class='small' href='/approvals'>"
+            "history →</a></div><table><tr><th>Agent</th><th>Asks</th><th>Who decides"
             "</th><th></th></tr>" + (pend or "<tr><td class=muted colspan=4>nothing pending"
                                      "</td></tr>") +
             "</table><h2 style='margin-top:14px'>Active grants</h2><table><tr><th>Agent</th>"
@@ -687,8 +692,131 @@ def render_logs(state, agent, hours, events, error=None, scope="all", now=None,
             f"</span></header>{body}</body></html>")
 
 
+APPROVAL_KINDS = (("all", "all"), ("without", "without you (bible, auto mode)"),
+                  ("member", "by you, or timed out"), ("waiting", "waiting"))
+
+
+def approval_outcome(r):
+    """(kind, icon, text) of a request for the approvals history: kind is "waiting",
+    "without" (decided under the member's bible, or not run in auto mode) or "member"
+    (theirs, a timeout or a withdrawal)."""
+    d, j = r.get("decision") or {}, r.get("judge") or {}
+    if r.get("state") == "pending":
+        if j.get("state") == "waiting":
+            return "waiting", "⏳", "being checked against their permission bible"
+        return "waiting", "⏳", f"waiting for {r.get('human')} in Slack"
+    act, by = d.get("action"), str(d.get("by") or "")
+    b = d.get("bible") or {}
+    if act == "auto":
+        return ("without", "🤖", "not run: auto mode, and the bible didn't settle it"
+                + (f" ({j['problem']})" if j.get("problem") else ""))
+    if by.startswith("manager:"):
+        verb = "denied" if act == "deny" else "approved"
+        text = (f"{verb} by the permission bible, clause {b.get('clause')}"
+                + (f" ({b.get('scope')})" if verb == "approved" and b.get("scope") else ""))
+        return "without", "⛔" if act == "deny" else "✅", text
+    words = {"once": "allowed once", "hour": "granted for 1 hour", "task":
+             "granted for this task", "deny": "denied"}
+    if act in words:
+        return "member", "⛔" if act == "deny" else "✅", f"{words[act]} by {by or '?'}"
+    if act == "timeout":
+        return "member", "⌛", "not answered in time (denied)"
+    return "member", "↩️", "withdrawn" + (f": {d['note']}" if d.get("note") else "")
+
+
+def _grants_line(d):
+    gs = d.get("grants") or []
+    if not gs:
+        return ""
+    what = ", ".join(f"{g.get('kind')} {g.get('value')}" for g in gs)
+    return (f"<div class='small muted'>granted: {e(what)}"
+            + (" · <b>revoked</b>" if d.get("revoked") else
+               f" · until {e(_clock(max(g.get('expires') or '' for g in gs)))}") + "</div>")
+
+
+def render_approvals(reqs, viewer, everyone, days, kind="all", member=None, members=(),
+                     error=None, note=None):
+    """The approvals history page: one row per request, newest first, its outcome at a
+    glance and the rest (the agent's reason, exactly what it asked, the clause and the
+    judge's reason) folded; Revoke on the viewer's own grants."""
+    rows = []
+    shown = 0
+    for r in reqs:
+        k, icon, text = approval_outcome(r)
+        if kind != "all" and k != kind:
+            continue
+        shown += 1
+        d, j, ab = r.get("decision") or {}, r.get("judge") or {}, r.get("about") or {}
+        a = j.get("answer") or {}
+        b = d.get("bible") or {}
+        what = ab.get("what") or (r.get("detail") or "")[:120]
+        more = []
+        for key, label_ in (("why", "Why (the agent's words)"), ("task", "Task"),
+                            ("progress", "Latest progress")):
+            if ab.get(key):
+                more.append(f"<div class='small'><b>{label_}:</b> {e(ab[key])}</div>")
+        if b.get("quote") or a.get("quote"):
+            more.append(f"<div class='small'><b>Clause {e(b.get('clause') or a.get('clause'))}:"
+                        f"</b> \u201c{e(b.get('quote') or a.get('quote'))}\u201d</div>")
+        if b.get("reason") or a.get("reason") or j.get("reason"):
+            more.append(f"<div class='small'><b>The judge:</b> "
+                        f"{e(b.get('reason') or a.get('reason') or j.get('reason'))}</div>")
+        if d.get("note") and not str(d.get("by") or "").startswith("manager:"):
+            more.append(f"<div class='small'><b>Note:</b> {e(d['note'])}</div>")
+        if r.get("context"):
+            more.append(f"<div class='small'><b>Note from the manager:</b> {e(r['context'])}</div>")
+        more.append(f"<div class='small'><b>Exactly what it asked to do:</b></div>{PRE}"
+                    f"{e(r.get('detail'))}</pre>")
+        revoke = ""
+        if (viewer == r.get("human") and d.get("grants") and not d.get("revoked")):
+            revoke = (f"<form class='check inline' method='post' action='/approvals/revoke/"
+                      f"{e(r.get('id'))}'><button>Revoke</button></form>")
+        cls = "bad" if icon == "⛔" else "warn" if k == "waiting" else ""
+        rows.append(
+            f"<tr><td class='muted small' style='white-space:nowrap'>"
+            f"{e(str(r.get('created') or '')[5:16].replace('T', ' '))}</td>"
+            f"<td class='small'>{e(r.get('agent'))}"
+            + (f"<div class='muted tid'>{e(r.get('task_id'))}</div>" if r.get("task_id") else "")
+            + (f"<div class='muted'>for {e(r.get('human'))}</div>" if everyone else "")
+            + f"</td><td class='what'><details><summary>{e(what)} <span class='more'>details"
+            f"</span></summary><div class='full'>{''.join(more)}</div></details></td>"
+            f"<td class='st {cls}'>{icon} {e(text)}{_grants_line(d)}{revoke}</td></tr>")
+    q = lambda **kw: "?" + "&".join(                                   # noqa: E731
+        f"{k_}={v}" for k_, v in {"days": days, "kind": kind, "member": member or "",
+                                  **kw}.items() if v not in ("", None))
+    picks = " · ".join((f"<b>{lbl}</b>" if n == days else f"<a href='{q(days=n)}'>{lbl}</a>")
+                       for n, lbl in ((1, "24 h"), (7, "7 days"), (30, "30 days")))
+    kinds = " · ".join((f"<b>{e(lbl)}</b>" if k_ == kind else
+                        f"<a href='{q(kind=k_)}'>{e(lbl)}</a>") for k_, lbl in APPROVAL_KINDS)
+    who = ""
+    if everyone and members:
+        who = " · ".join([("<b>everyone</b>" if not member else f"<a href='{q(member='')}'>"
+                           "everyone</a>")] +
+                         [(f"<b>{e(m)}</b>" if m == member else f"<a href='{q(member=m)}'>"
+                           f"{e(m)}</a>") for m in members])
+        who = f"<p class='small'>Member: {who}</p>"
+    body = (f"<main style='display:block'><p class='small'><a href='/'>← the lab</a> · {picks}"
+            f"</p><p class='small'>Show: {kinds}</p>{who}"
+            + (f"<p class='ok small'>{e(note)}</p>" if note else "")
+            + f"<section class='tasks'><h2>Approvals: the last {e(days)} "
+            f"{'day' if days == 1 else 'days'} ({shown})</h2>"
+            + (f"<p class='bad'>{e(error)}</p>" if error else "")
+            + "<table><tr><th>When (UTC)</th><th>Agent</th><th>Asked</th><th>Outcome</th></tr>"
+            + ("".join(rows) or "<tr><td class=muted colspan=4>nothing in this period</td></tr>")
+            + "</table><p class='small muted'>Revoking takes back what a request granted; the "
+            "permission bible stays as it is (ask your manager to change it).</p>"
+            "</section></main>")
+    return (f"<!doctype html><html><head><meta charset='utf-8'><title>Approvals history"
+            f"</title><meta name='viewport' content='width=device-width,initial-scale=1'>"
+            f"<meta http-equiv='refresh' content='{REFRESH_S * 3}'><style>{CSS}</style></head>"
+            f"<body><header><h1>Approvals history</h1><span class='muted small'>"
+            f"{'everyone' if everyone else 'your agents'} · decided by you, by your "
+            f"permission bible, in auto mode or by a timeout</span></header>{body}</body></html>")
+
+
 def app(get_state, get_events=None, viewer=None, check_usage=None, access=None,
-        may_check=None, shape=None, get_now=None):
+        may_check=None, shape=None, get_now=None, get_history=None, revoke=None,
+        sees_all=None, members=()):
     """`get_events(agent, hours, member)` (async) -> events (only `member`'s own entries
     when given); `viewer(client_ip)` (async) -> the member behind that address, or None;
     `access(member, agent)` -> "all" | "own" | None (log_access); `check_usage(human)`
@@ -768,7 +896,50 @@ def app(get_state, get_events=None, viewer=None, check_usage=None, access=None,
         return HTMLResponse(render_logs(get_state(), agent, hours, events, error, scope,
                                         now, now_error, live), headers=HEADERS)
 
+    async def approvals(request):
+        """The approvals history (#133 follow-up): a member their own requests, an admin
+        everyone's; anyone else (an unknown device, an agent) nothing."""
+        member = await viewer(request.client.host) if viewer is not None else None
+        if member is None or get_history is None:
+            return HTMLResponse("<!doctype html><p>The approvals history shows your own "
+                                "requests (admins: everyone's). Your Tailscale login must be "
+                                "in lab.yaml (tailscale_login).</p>",
+                                status_code=403, headers=HEADERS)
+        qp = request.query_params
+        everyone = bool(sees_all and sees_all(member))
+        try:
+            days = int(qp.get("days", 7))
+        except ValueError:
+            days = 7
+        days = min(max(days, 1), 90)
+        kind = qp.get("kind") if qp.get("kind") in dict(APPROVAL_KINDS) else "all"
+        who = (qp.get("member") or None) if everyone else member
+        try:
+            reqs, error = await get_history(who, days), None
+        except Exception as ex:
+            reqs, error = [], f"couldn't ask the broker: {ex}"
+        note = {"revoked": "Revoked.", "notrevoked": "Not revoked: "
+                + (qp.get("why") or "")}.get(qp.get("done") or "")
+        return HTMLResponse(render_approvals(reqs, member, everyone, days, kind, who,
+                                             list(members), error, note), headers=HEADERS)
+
+    async def approvals_revoke(request):
+        member = await viewer(request.client.host) if viewer is not None else None
+        if member is None or revoke is None:
+            return HTMLResponse("<!doctype html><p>Only the member it was for can revoke it."
+                                "</p>", status_code=403, headers=HEADERS)
+        from urllib.parse import quote
+        try:
+            await revoke(member, request.path_params["rid"])
+            return RedirectResponse("/approvals?done=revoked", status_code=303)
+        except Exception as ex:
+            return RedirectResponse(f"/approvals?done=notrevoked&why={quote(str(ex)[:200])}",
+                                    status_code=303)
+
     return Starlette(routes=[Route("/", page), Route("/state.json", state_json),
                              Route("/logs/{agent}", logs),
+                             Route("/approvals", approvals),
+                             Route("/approvals/revoke/{rid}", approvals_revoke,
+                                   methods=["POST"]),
                              Route("/usage/check/{human}", check, methods=["POST"]),
                              Route("/icon/{agent}.png", icon)])

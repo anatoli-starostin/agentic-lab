@@ -768,14 +768,43 @@ class Broker:
             self._notify(req)
         return out
 
-    def revoke(self, rid, by_slack_user) -> Request:
+    def history(self, human=None, days=7, limit=500):
+        """Requests of the past `days` (only `human`'s when given), newest first: what the
+        approvals history page shows, decided by the member, under their bible or not."""
+        since = f"r-{(now() - dt.timedelta(days=days)).strftime('%Y%m%d%H%M%S')}"
+        out = []
+        for name in sorted(os.listdir(self.req_dir), reverse=True):
+            if not (name.startswith("r-") and name.endswith(".json")):
+                continue
+            if name[:-5] < since:
+                break                   # ids begin with their time: the rest are older
+            try:
+                r = self.get(name[:-5])
+            except (BrokerError, OSError, ValueError, TypeError):
+                continue
+            if human is None or r.human == human:
+                out.append(r)
+                if len(out) >= limit:
+                    break
+        return out
+
+    def revoke(self, rid, by_slack_user=None, by_human=None) -> Request:
         """The member takes back the grants a request gave (e.g. one their manager gave
-        under their bible). Their bible stays as it is."""
+        under their bible). Their bible stays as it is. `by_slack_user`: who clicked in
+        Slack; `by_human`: the member the approvals page identified (the secretary's)."""
         with self._lock:
             req = self.get(rid)
-            expected = self.humans.get(req.human, {}).get("slack_user")
-            if not expected or by_slack_user != expected:
-                raise BrokerError("only the person it was for can revoke it")
+            if by_human is not None:
+                if by_human != req.human:
+                    raise BrokerError("only the person it was for can revoke it")
+            else:
+                expected = self.humans.get(req.human, {}).get("slack_user")
+                if not expected or by_slack_user != expected:
+                    raise BrokerError("only the person it was for can revoke it")
+            if not (req.decision or {}).get("grants"):
+                raise BrokerError("it granted nothing to revoke")
+            if req.decision.get("revoked"):
+                raise BrokerError("already revoked")
             try:
                 with open(self._grant_path(req.agent)) as f:
                     all_grants = json.load(f)

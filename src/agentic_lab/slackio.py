@@ -96,11 +96,19 @@ class SlackIO:
     # ── sending ──────────────────────────────────────────────────────────────
 
     async def post(self, channel, thread_ts, text):
+        """Post `text` (in pieces if long); the last piece's ts, to edit it later."""
         if not text or text.strip() == SILENT:
-            return
+            return None
+        ts = None
         for i in range(0, len(text), MAX_TEXT):
-            await self.web.chat_postMessage(channel=channel, thread_ts=thread_ts,
-                                            text=text[i:i + MAX_TEXT], unfurl_links=False)
+            r = await self.web.chat_postMessage(channel=channel, thread_ts=thread_ts,
+                                                text=text[i:i + MAX_TEXT], unfurl_links=False)
+            ts = (r or {}).get("ts") if hasattr(r, "get") else None
+        return ts
+
+    async def edit(self, channel, ts, text):
+        """Replace a message of its own (Slack doesn't notify anyone of an edit)."""
+        await self.web.chat_update(channel=channel, ts=ts, text=text[:MAX_TEXT])
 
     async def upload(self, channel, thread_ts, path, title, comment=None, data=None):
         """Post a file: `data` (bytes, read safely by the caller) or the file at `path`."""

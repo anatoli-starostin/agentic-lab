@@ -57,6 +57,10 @@ class BrokerClient:
     async def pending(self):
         return (await self._req("GET", "/v1/pending"))["pending"]
 
+    async def get(self, rid):
+        """One request of its tasks (or its own), as the broker has it now."""
+        return await self._req("GET", f"/v1/requests/{rid}")
+
     async def add_context(self, rid, text):
         return await self._req("POST", f"/v1/requests/{rid}/context", json={"text": text})
 

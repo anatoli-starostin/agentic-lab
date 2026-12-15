@@ -243,9 +243,40 @@ def _by_bible(req):
     return str(d.get("by") or "").startswith("manager:") or d.get("action") == "auto"
 
 
+def _history_only(broker, req):
+    """Its member has the approvals history (humans.<id>.approvals_history): a request
+    decided without them is shown there, not in their DM."""
+    return bool((broker.humans.get(req.human) or {}).get("approvals_history"))
+
+
+def home_view(broker, human, history_url):
+    """Lab Approvals' Home tab for `human`: their pending requests, what was decided for
+    them today, and a link to the full history (every decision, by them or not)."""
+    pend = broker.pending(human)
+    day = broker.history(human, days=1)
+    decided = [r for r in day if r.state != PENDING]
+    by_bible = sum(1 for r in decided if _by_bible(r))
+    lines = [f"*Waiting for you:* {len(pend)}" + (" (in Messages)" if pend else ""),
+             f"*Decided in the past 24 h:* {len(decided)} ({by_bible} without you: your "
+             f"permission bible or auto mode, {len(decided) - by_bible} by you or timed out)"]
+    blocks = [{"type": "header", "text": {"type": "plain_text", "text": "Lab Approvals"}},
+              {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}}]
+    if history_url:
+        blocks += [{"type": "actions", "elements": [
+            {"type": "button", "text": {"type": "plain_text", "text": "Approvals history"},
+             "url": history_url, "action_id": "open_history"}]},
+            {"type": "context", "elements": [{"type": "mrkdwn", "text":
+             "Every request of your agents, whoever decided it, with the bible's clause and "
+             "a Revoke button for what it granted. Opens on the lab's tailnet."}]}]
+    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
+                   "Switch tabs (Messages, then Home) for fresh numbers."}]})
+    return {"type": "home", "blocks": blocks}
+
+
 class SlackChannel:
-    def __init__(self, broker: Broker, bot_token, app_token):
+    def __init__(self, broker: Broker, bot_token, app_token, history_url=None):
         self.broker = broker
+        self.history_url = history_url
         self.web = AsyncWebClient(token=bot_token)
         self.socket = SocketModeClient(app_token=app_token, web_client=self.web)
         self.loop = None
@@ -258,6 +289,8 @@ class SlackChannel:
         if req.state == PENDING and (req.judge or {}).get("state") == "waiting":
             return                  # its manager judges it by the bible first (#133)
         if req.state != PENDING and _by_bible(req) and not req.channel_ref:
+            if _history_only(self.broker, req):
+                return              # on the approvals history page, not in their DM
             coro = self._post_decided(req)
         else:
             coro = (self._post(req) if req.state == PENDING and not req.channel_ref
@@ -330,6 +363,9 @@ class SlackChannel:
                         self._decide(rid, action, user, None, p)
             elif sreq.type == "events_api":
                 ev = p.get("event") or {}
+                if ev.get("type") == "app_home_opened" and ev.get("tab") == "home":
+                    await self._publish_home(ev.get("user"))
+                    return
                 if (ev.get("type") == "message" and ev.get("channel_type") == "im"
                         and ev.get("thread_ts") and not ev.get("bot_id")
                         and not ev.get("subtype")):
@@ -338,6 +374,18 @@ class SlackChannel:
                         self._decide(req.id, "deny", ev.get("user"), ev.get("text", ""), None)
         except Exception:
             log.exception("handling a Slack event failed")
+
+    async def _publish_home(self, user):
+        """Lab Approvals' Home tab: what waits for them, and the approvals history page."""
+        human = next((h for h, x in self.broker.humans.items()
+                      if user and x.get("slack_user") == user), None)
+        if human is None:
+            return
+        try:
+            await self.web.views_publish(user_id=user, view=home_view(
+                self.broker, human, self.history_url))
+        except Exception:
+            log.exception("publishing Lab Approvals' Home tab for %s failed", human)
 
     def _by_thread(self, channel, ts):
         for req in self.broker.pending():
