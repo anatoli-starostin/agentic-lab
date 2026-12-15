@@ -32,6 +32,10 @@ QUIET_NOTICE_S = 120            # a worker unreachable this long is said in the 
 STALL_S = 15 * 60               # watchdog: no news from a task this long, its manager looks
 CHECKIN_AFTER = (15 * 60, 30 * 60, 60 * 60)     # then again after these, while nothing moves
 CANCEL_AFTER_S = 60 * 60        # a watchdog turn may cancel a task only once it's this quiet
+FOLD_CHARS, FOLD_LINES = 300, 4     # a progress line longer than this is shown folded
+FOLD_SHOWN = 200                    # ...as its first line, cut to this
+SECTION_CHARS = 2900                # a Block Kit section holds 3000
+PROGRESS_MORE, PROGRESS_LESS = "progress_more", "progress_less"
 _checking = set()               # task ids whose watchdog turn is running
 
 
@@ -179,6 +183,47 @@ def waiting_note(t, r, phase, mention, name):
             f"DM from the lab's approvals app: {_what(r)}.")
 
 
+def progress_text(worker, message):
+    return f"🔧 _{worker}_ · {message}"
+
+
+def folds(message):
+    """Is this progress line long enough to be shown folded (fold_progress)?"""
+    return len(message) > FOLD_CHARS or message.count("\n") >= FOLD_LINES
+
+
+def _shown(message):
+    first = message.strip().split("\n", 1)[0]
+    if len(first) > FOLD_SHOWN:
+        first = first[:FOLD_SHOWN].rsplit(" ", 1)[0] or first[:FOLD_SHOWN]
+    return first.rstrip() + " …"
+
+
+def progress_blocks(worker, message, open=False):
+    """A long progress line as Slack blocks: folded, its first line and a Details button;
+    `open`, all of it and a Hide button. The message's text is always all of it, so the
+    button needs nothing kept: the click brings the text back (Manager.on_action)."""
+    button = {"type": "button", "action_id": PROGRESS_LESS if open else PROGRESS_MORE,
+              "text": {"type": "plain_text", "text": "Hide" if open else "Details"}}
+    if not open:
+        return [{"type": "section", "text": {"type": "mrkdwn",
+                                             "text": progress_text(worker, _shown(message))},
+                 "accessory": button}]
+    full = progress_text(worker, message)
+    parts = [full[i:i + SECTION_CHARS] for i in range(0, len(full), SECTION_CHARS)][:40]
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": x}} for x in parts]
+    blocks[0]["accessory"] = button
+    return blocks
+
+
+def unfold(text):
+    """(worker, message) of a progress line's text as Slack gives it back, or None."""
+    head, sep, message = text.partition("_ · ")
+    if not sep or not head.startswith("🔧 _"):
+        return None
+    return head[len("🔧 _"):], message
+
+
 def decided_note(t, r, name):
     d = r.get("decision") or {}
     act, by = d.get("action"), str(d.get("by") or "")
@@ -241,14 +286,16 @@ async def _approval_notes(notes, t, conv, st, mention):
 
 
 async def check_once(state, workers, post, finished, mention=lambda human: human,
-                     background=False, register=None, checkin=None, notes=None):
+                     background=False, register=None, checkin=None, notes=None,
+                     post_folded=None):
     """One round. `post(conv, text)` posts in a conversation; `finished(conv, task, view)`
     hands a finished task to the agent; `mention(human)` renders a human for Slack;
     `register(task)` registers a task with the broker (retried until it works).
     `background`: run each wrap-up (a whole agent turn) on its own, so a long one never
     holds up the other tasks' progress. `checkin(conv, task, view, why, since)`: the
     manager's turn about a task that looks stuck (the watchdog, `stalled`), quiet since
-    `since`. `notes`: ApprovalNotes, for members with the approvals history."""
+    `since`. `notes`: ApprovalNotes, for members with the approvals history.
+    `post_folded(conv, text, blocks)`: posts a long progress line folded (fold_progress)."""
     for t in state.open_tasks():
         if t.task_id in _wrapping or t.wrapup_next > time.time():
             continue
@@ -310,7 +357,11 @@ async def check_once(state, workers, post, finished, mention=lambda human: human
             t.progress_seen = total - len(lines)
             state.save()
         for p in lines[len(lines) - min(new, len(lines)):] if new else []:
-            await post(conv, f"🔧 _{t.worker}_ · {p['message']}")
+            text = progress_text(t.worker, p["message"])
+            if post_folded is not None and folds(p["message"]):
+                await post_folded(conv, text, progress_blocks(t.worker, p["message"]))
+            else:
+                await post(conv, text)
             t.progress_seen += 1                # one by one: a failed post isn't repeated
             state.save()
         st = view.get("state")
@@ -376,12 +427,13 @@ async def _unreachable(state, post, mention, t):
 
 
 async def follow(state, workers, post, finished, stop: asyncio.Event, mention=None,
-                 register=None, checkin=None, notes=None):
+                 register=None, checkin=None, notes=None, post_folded=None):
     while not stop.is_set():
         try:
             await check_once(state, workers, post, finished,
                              mention or (lambda human: human), background=True,
-                             register=register, checkin=checkin, notes=notes)
+                             register=register, checkin=checkin, notes=notes,
+                             post_folded=post_folded)
         except Exception:
             log.exception("follow-up round failed")
         try:

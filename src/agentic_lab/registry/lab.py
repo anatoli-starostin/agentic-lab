@@ -92,7 +92,10 @@ _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           # its GitHub identity: a name in github.accounts, or {name: default | [repos]}
           "github": ((str, dict), False),
           "turn_budget_min": (int, False),  # a manager's turns are cut off after this
-          "keep_free_gb": (int, False)}     # a worker prunes its caches below this (#45)
+          "keep_free_gb": (int, False),     # a worker prunes its caches below this (#45)
+          # a manager: a long progress line is shown folded, with a Details button (its
+          # Slack app needs interactivity: `lab slack-manifest <manager>`)
+          "fold_progress": (bool, False)}
 _HOST = {"kind": (str, True), "provider": (str, False), "instance": (str, False),
          "region": (str, False),        # AWS: the instance's region (required with instance:)
          # minutes idle before the secretary stops it (cloud hosts: required; 0: never)
