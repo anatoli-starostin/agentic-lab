@@ -35,6 +35,8 @@ def test_what_folds_and_how_it_shows():
     assert len(huge) == 4 and all(len(t) <= 3000 for t in _texts(huge))
     assert F.unfold(F.progress_text("ds-h100_a", LONG)) == ("ds-h100_a", LONG)
     assert F.unfold("✅ something else") is None
+    # as Slack gives it back: the emoji as its shortcode
+    assert F.unfold(":wrench: _w1_ · step 3 done") == ("w1", "step 3 done")
 
 
 def _follow(tmp_path, message, post_folded):
@@ -78,6 +80,7 @@ def test_a_click_opens_and_closes_it():
             edits.append((channel, ts, text, blocks))
     m.slack = Slack()
     text = F.progress_text("worker-a", LONG)
+    text = text.replace("🔧", ":wrench:", 1)            # as Slack gives it back
     where = {"channel": "C1", "ts": "5.5", "thread_ts": "1.0", "text": text}
     asyncio.run(m.on_action("U-BOB", "bob", F.PROGRESS_MORE, None, where))
     ch, ts, t, blocks = edits[-1]

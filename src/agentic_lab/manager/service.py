@@ -389,6 +389,8 @@ class Manager:
             return
         got = F.unfold(where.get("text") or "")
         if got is None:
+            log.warning("%s clicked %s on a message that isn't a progress line: %r",
+                        slack_user, action_id, (where.get("text") or "")[:60])
             return
         blocks = F.progress_blocks(*got, open=action_id == F.PROGRESS_MORE)
         await self.slack.edit(where["channel"], where["ts"], where["text"], blocks=blocks)
