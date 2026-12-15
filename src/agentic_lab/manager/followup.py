@@ -223,11 +223,14 @@ def progress_blocks(worker, message, open=False):
 
 
 def unfold(text):
-    """(worker, message) of a progress line's text as Slack gives it back, or None."""
+    """(worker, message) of a progress line's text as Slack gives it back, or None. Slack
+    keeps the emoji as its shortcode (`:wrench:`), not as posted (seen live: Details did
+    nothing)."""
     head, sep, message = text.partition("_ · ")
-    if not sep or not head.startswith("🔧 _"):
-        return None
-    return head[len("🔧 _"):], message
+    for mark in ("🔧 _", ":wrench: _"):
+        if sep and head.startswith(mark):
+            return head[len(mark):], message
+    return None
 
 
 def decided_note(t, r, name):
