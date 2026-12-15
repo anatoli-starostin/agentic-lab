@@ -93,8 +93,8 @@ _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           "github": ((str, dict), False),
           "turn_budget_min": (int, False),  # a manager's turns are cut off after this
           "keep_free_gb": (int, False),     # a worker prunes its caches below this (#45)
-          # a manager: a long progress line is shown folded, with a Details button (its
-          # Slack app needs interactivity: `lab slack-manifest <manager>`)
+          # a manager: progress lines in small print, a long one folded with a Details
+          # button (its Slack app needs interactivity: `lab slack-manifest <manager>`)
           "fold_progress": (bool, False)}
 _HOST = {"kind": (str, True), "provider": (str, False), "instance": (str, False),
          "region": (str, False),        # AWS: the instance's region (required with instance:)

@@ -34,7 +34,7 @@ CHECKIN_AFTER = (15 * 60, 30 * 60, 60 * 60)     # then again after these, while 
 CANCEL_AFTER_S = 60 * 60        # a watchdog turn may cancel a task only once it's this quiet
 FOLD_CHARS, FOLD_LINES = 300, 4     # a progress line longer than this is shown folded
 FOLD_SHOWN = 200                    # ...as its first line, cut to this
-SECTION_CHARS = 2900                # a Block Kit section holds 3000
+SECTION_CHARS = 2900                # a context block's text holds 3000
 PROGRESS_MORE, PROGRESS_LESS = "progress_more", "progress_less"
 _checking = set()               # task ids whose watchdog turn is running
 
@@ -199,21 +199,27 @@ def _shown(message):
     return first.rstrip() + " …"
 
 
+def _small(text):
+    """A context block: Slack's small grey print, the only smaller text a message has."""
+    return {"type": "context", "elements": [{"type": "mrkdwn", "text": text}]}
+
+
 def progress_blocks(worker, message, open=False):
-    """A long progress line as Slack blocks: folded, its first line and a Details button;
-    `open`, all of it and a Hide button. The message's text is always all of it, so the
-    button needs nothing kept: the click brings the text back (Manager.on_action)."""
+    """A progress line as Slack blocks (fold_progress), in small grey print so the
+    conversation's own messages stand out. A long one folded: its first line and a Details
+    button below it; `open`, all of it and a Hide button. The message's text is always all
+    of it, so the button needs nothing kept: the click brings it back (Manager.on_action)."""
+    if not folds(message):
+        return [_small(progress_text(worker, message))]
     button = {"type": "button", "action_id": PROGRESS_LESS if open else PROGRESS_MORE,
               "text": {"type": "plain_text", "text": "Hide" if open else "Details"}}
-    if not open:
-        return [{"type": "section", "text": {"type": "mrkdwn",
-                                             "text": progress_text(worker, _shown(message))},
-                 "accessory": button}]
-    full = progress_text(worker, message)
-    parts = [full[i:i + SECTION_CHARS] for i in range(0, len(full), SECTION_CHARS)][:40]
-    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": x}} for x in parts]
-    blocks[0]["accessory"] = button
-    return blocks
+    if open:
+        full = progress_text(worker, message)
+        shown = [_small(full[i:i + SECTION_CHARS])
+                 for i in range(0, len(full), SECTION_CHARS)][:40]
+    else:
+        shown = [_small(progress_text(worker, _shown(message)))]
+    return shown + [{"type": "actions", "elements": [button]}]
 
 
 def unfold(text):
@@ -295,7 +301,8 @@ async def check_once(state, workers, post, finished, mention=lambda human: human
     holds up the other tasks' progress. `checkin(conv, task, view, why, since)`: the
     manager's turn about a task that looks stuck (the watchdog, `stalled`), quiet since
     `since`. `notes`: ApprovalNotes, for members with the approvals history.
-    `post_folded(conv, text, blocks)`: posts a long progress line folded (fold_progress)."""
+    `post_folded(conv, text, blocks)`: posts a progress line as blocks, small, a long one
+    folded (fold_progress)."""
     for t in state.open_tasks():
         if t.task_id in _wrapping or t.wrapup_next > time.time():
             continue
@@ -352,13 +359,17 @@ async def check_once(state, workers, post, finished, mention=lambda human: human
             t.progress_seen = max(0, total - 1)
         new = max(0, total - t.progress_seen)
         if new > len(lines):
-            await post(conv, f"🔧 _{t.worker}_ · … {new - len(lines)} earlier progress lines "
-                             "not shown")
+            text = progress_text(t.worker, f"… {new - len(lines)} earlier progress lines "
+                                           "not shown")
+            if post_folded is not None:
+                await post_folded(conv, text, progress_blocks(t.worker, text.split(" · ", 1)[1]))
+            else:
+                await post(conv, text)
             t.progress_seen = total - len(lines)
             state.save()
         for p in lines[len(lines) - min(new, len(lines)):] if new else []:
             text = progress_text(t.worker, p["message"])
-            if post_folded is not None and folds(p["message"]):
+            if post_folded is not None:
                 await post_folded(conv, text, progress_blocks(t.worker, p["message"]))
             else:
                 await post(conv, text)

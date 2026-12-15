@@ -14,19 +14,25 @@ LONG = ("Epoch 3 done: loss 0.412 (from 0.455), eval acc 81.2%. " + "Details: " 
         "the 4K screen finished, the 16K is next; " * 12 + "\n" + "line\n" * 5)
 
 
+def _texts(blocks):
+    return [e["text"] for b in blocks if b["type"] == "context" for e in b["elements"]]
+
+
 def test_what_folds_and_how_it_shows():
     assert not F.folds("loading the dataset") and F.folds(LONG)
     assert F.folds("a\nb\nc\nd\ne") and not F.folds("a\nb")
+    short = F.progress_blocks("w1", "loading the dataset")
+    assert short == [{"type": "context", "elements": [
+        {"type": "mrkdwn", "text": "🔧 _w1_ · loading the dataset"}]}]     # small, no button
     shut = F.progress_blocks("w1", LONG)
-    (sec,) = shut
-    assert sec["text"]["text"].startswith("🔧 _w1_ · Epoch 3 done") and \
-        sec["text"]["text"].endswith(" …") and len(sec["text"]["text"]) < 230
-    assert sec["accessory"]["action_id"] == F.PROGRESS_MORE
+    (text,) = _texts(shut)
+    assert text.startswith("🔧 _w1_ · Epoch 3 done") and text.endswith(" …") and len(text) < 230
+    assert shut[-1]["elements"][0]["action_id"] == F.PROGRESS_MORE
     opened = F.progress_blocks("w1", LONG, open=True)
-    assert "".join(b["text"]["text"] for b in opened) == F.progress_text("w1", LONG)
-    assert opened[0]["accessory"]["text"]["text"] == "Hide"
+    assert "".join(_texts(opened)) == F.progress_text("w1", LONG)
+    assert opened[-1]["elements"][0]["text"]["text"] == "Hide"
     huge = F.progress_blocks("w1", "x" * 7000, open=True)
-    assert len(huge) == 3 and all(len(b["text"]["text"]) <= 3000 for b in huge)
+    assert len(huge) == 4 and all(len(t) <= 3000 for t in _texts(huge))
     assert F.unfold(F.progress_text("ds-h100_a", LONG)) == ("ds-h100_a", LONG)
     assert F.unfold("✅ something else") is None
 
@@ -49,15 +55,16 @@ def _follow(tmp_path, message, post_folded):
     return posts
 
 
-def test_the_follow_up_folds_only_long_lines_and_only_when_on(tmp_path):
+def test_the_follow_up_posts_small_and_folds_long_lines_only_when_on(tmp_path):
     folded = []
 
     async def post_folded(c, text, blocks):
         folded.append((text, blocks))
     posts = _follow(tmp_path / "on", LONG, post_folded)
-    assert posts == ["🔧 _worker-a_ · short one"]
-    ((text, blocks),) = folded
-    assert text == F.progress_text("worker-a", LONG) and blocks[0]["accessory"]
+    assert posts == []
+    (t1, b1), (t2, b2) = folded
+    assert t1 == "🔧 _worker-a_ · short one" and [b["type"] for b in b1] == ["context"]
+    assert t2 == F.progress_text("worker-a", LONG) and b2[-1]["type"] == "actions"
     assert _follow(tmp_path / "off", LONG, None)[1] == F.progress_text("worker-a", LONG)
 
 
@@ -74,9 +81,10 @@ def test_a_click_opens_and_closes_it():
     where = {"channel": "C1", "ts": "5.5", "thread_ts": "1.0", "text": text}
     asyncio.run(m.on_action("U-BOB", "bob", F.PROGRESS_MORE, None, where))
     ch, ts, t, blocks = edits[-1]
-    assert (ch, ts, t) == ("C1", "5.5", text) and blocks[0]["accessory"]["text"]["text"] == "Hide"
+    assert (ch, ts, t) == ("C1", "5.5", text)
+    assert blocks[-1]["elements"][0]["text"]["text"] == "Hide"
     asyncio.run(m.on_action("U-BOB", "bob", F.PROGRESS_LESS, None, where))
-    assert edits[-1][3][0]["accessory"]["text"]["text"] == "Details"
+    assert edits[-1][3][-1]["elements"][0]["text"]["text"] == "Details"
     # not a progress line, or another button: nothing
     asyncio.run(m.on_action("U-BOB", "bob", F.PROGRESS_MORE, None, {**where, "text": "hi"}))
     asyncio.run(m.on_action("U-BOB", "bob", "deploy", None, where))

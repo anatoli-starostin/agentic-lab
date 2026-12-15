@@ -227,9 +227,10 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
 - **Following its tasks** (`manager/followup.py`, every 8 s, code, no LLM): new progress
   lines posted in the task's conversation, a wait for an approval and an unreachable worker
   said, and a turn for the wrap-up when it ends. With `fold_progress: true` on the manager
-  (its Slack app needs interactivity), a long progress line (over 300 characters or 4 lines)
-  shows its first line and a Details button that unfolds it (Hide folds it back): the
-  message's text is all of it, so the click needs nothing kept. **Watchdog**: a task running with no new
+  (its Slack app needs interactivity), progress lines are posted in Slack's small grey print
+  (a context block), and a long one (over 300 characters or 4 lines) shows its first line and
+  a Details button that unfolds it (Hide folds it back): the message's text is all of it, so
+  the click needs nothing kept. **Watchdog**: a task running with no new
   progress line for 15 min, or waiting on long runs whose logs have all stopped growing for
   15 min (the run view's `log_updated`), gets its manager a turn with what's known (latest
   progress, the runs' log tails): quiet isn't stuck, so it leaves it (`<silent>`) or first
