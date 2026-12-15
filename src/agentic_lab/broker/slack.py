@@ -356,6 +356,8 @@ class SlackChannel:
             if sreq.type == "interactive" and p.get("type") == "block_actions":
                 user = (p.get("user") or {}).get("id")
                 for a in p.get("actions") or []:
+                    if a.get("action_id") == "open_history":   # a link: Slack opens it
+                        continue
                     rid, _, action = (a.get("value") or "").partition("|")
                     if action == "revoke":
                         self._revoke(rid, user, p)

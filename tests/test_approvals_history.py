@@ -249,3 +249,15 @@ def test_lab_yaml_takes_the_flag():
     assert not [i for i in registry.check(lab_) if i.level == "error"]
     lab_.data["humans"][h]["approvals_history"] = "yes"
     assert [i for i in registry.check(lab_) if i.level == "error"]
+
+
+def test_the_home_tabs_link_button_isnt_a_decision(tmp_path, caplog):
+    """Seen live: Slack reports a click on a link button too; it was taken for a decision
+    with no request and logged as refused."""
+    from test_broker import FakeSocketClient, FakeSocketRequest
+    b = lab(tmp_path)
+    ch = channel(b)
+    asyncio.run(ch._on_socket(FakeSocketClient(), FakeSocketRequest("interactive", {
+        "type": "block_actions", "user": {"id": "U-ALICE"},
+        "actions": [{"action_id": "open_history", "type": "button"}]})))
+    assert "refused" not in caplog.text

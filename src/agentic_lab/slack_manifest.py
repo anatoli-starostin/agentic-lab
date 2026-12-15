@@ -57,7 +57,8 @@ def for_agent(lab, agent_id):
                         CONVERSATIONAL_SCOPES, CONVERSATIONAL_EVENTS + ["app_home_opened"],
                         interactive=True, home_tab=True)
     return manifest(lab.display_name(agent_id), f"Agentic Lab {lab.name}: {what}",
-                    CONVERSATIONAL_SCOPES, CONVERSATIONAL_EVENTS)
+                    CONVERSATIONAL_SCOPES, CONVERSATIONAL_EVENTS,
+                    interactive=True)   # buttons: Details on a long progress line
 
 
 def approvals(lab, name="Lab Approvals"):

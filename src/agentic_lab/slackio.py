@@ -35,6 +35,7 @@ log = logging.getLogger("agentic_lab.slack")
 
 SILENT = "<silent>"
 MAX_TEXT = 3800                 # Slack's limit is ~4000 characters per message
+MAX_BLOCKS_TEXT = 12000         # a message with blocks: its text (Slack keeps 40,000)
 MAX_FILE_BYTES = 50 * 1024 * 1024
 HISTORY_MESSAGES = 50           # on first mention: the last messages before it...
 HISTORY_FIRST = 5               # ...plus the thread's first ones (where the topic is set)
@@ -89,16 +90,23 @@ class SlackIO:
         self.engaged = engaged if engaged is not None else set()
         self.on_home = on_home          # awaited with (slack user id) when the Home tab opens
         # awaited with (slack user, lab member or None, action_id, value, {channel, ts,
-        # thread_ts}) when someone clicks one of the agent's buttons
+        # thread_ts, text}) when someone clicks one of the agent's buttons
         self.on_action = on_action
         self.me = None
 
     # ── sending ──────────────────────────────────────────────────────────────
 
-    async def post(self, channel, thread_ts, text):
-        """Post `text` (in pieces if long); the last piece's ts, to edit it later."""
+    async def post(self, channel, thread_ts, text, blocks=None):
+        """Post `text` (in pieces if long); the last piece's ts, to edit it later. With
+        `blocks`, one message shown as the blocks, `text` its full text (notifications,
+        search, and what anyone reading the thread back gets)."""
         if not text or text.strip() == SILENT:
             return None
+        if blocks:
+            r = await self.web.chat_postMessage(channel=channel, thread_ts=thread_ts,
+                                                text=text[:MAX_BLOCKS_TEXT], blocks=blocks,
+                                                unfurl_links=False)
+            return (r or {}).get("ts") if hasattr(r, "get") else None
         ts = None
         for i in range(0, len(text), MAX_TEXT):
             r = await self.web.chat_postMessage(channel=channel, thread_ts=thread_ts,
@@ -106,9 +114,13 @@ class SlackIO:
             ts = (r or {}).get("ts") if hasattr(r, "get") else None
         return ts
 
-    async def edit(self, channel, ts, text):
+    async def edit(self, channel, ts, text, blocks=None):
         """Replace a message of its own (Slack doesn't notify anyone of an edit)."""
-        await self.web.chat_update(channel=channel, ts=ts, text=text[:MAX_TEXT])
+        if blocks:
+            await self.web.chat_update(channel=channel, ts=ts, text=text[:MAX_BLOCKS_TEXT],
+                                       blocks=blocks)
+        else:
+            await self.web.chat_update(channel=channel, ts=ts, text=text[:MAX_TEXT])
 
     async def upload(self, channel, thread_ts, path, title, comment=None, data=None):
         """Post a file: `data` (bytes, read safely by the caller) or the file at `path`."""
@@ -356,7 +368,7 @@ class SlackIO:
             user = (p.get("user") or {}).get("id")
             msg = p.get("message") or {}
             where = {"channel": (p.get("channel") or {}).get("id"), "ts": msg.get("ts"),
-                     "thread_ts": msg.get("thread_ts")}
+                     "thread_ts": msg.get("thread_ts"), "text": msg.get("text") or ""}
             for a in p.get("actions") or []:
                 try:            # the clicker is who Slack says it is: checked by the handler
                     await self.on_action(user, self.members.get(user), a.get("action_id"),

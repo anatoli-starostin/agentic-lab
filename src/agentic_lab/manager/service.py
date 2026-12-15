@@ -33,6 +33,7 @@ from ..worker.runner import NoChannelApprover
 from ..worker.service import _read_secret
 from ..worker.usage import UsageLog, probe_loop, probe_now
 from .brain import TURN_BUDGET_S, Brain, guest_notice
+from . import followup as F
 from .followup import CANCEL_AFTER_S, checkin_prompt, finished_prompt, follow, ready_prompt
 from .memory import Memory
 from .state import Conversation, ManagerState
@@ -373,6 +374,25 @@ class Manager:
     async def post(self, conv, text):
         return await self.slack.post(conv.channel, conv.thread_ts, text)
 
+    def folds_progress(self):
+        """lab.yaml's fold_progress on this manager: long progress lines folded."""
+        return bool((self.lab.agents.get(self.agent_id) or {}).get("fold_progress"))
+
+    async def post_folded(self, conv, text, blocks):
+        return await self.slack.post(conv.channel, conv.thread_ts, text, blocks=blocks)
+
+    async def on_action(self, slack_user, human, action_id, value, where):
+        """A click on one of its buttons: Details / Hide on a long progress line. Anyone
+        who sees the thread may (it changes only how the line is shown); the line is
+        rebuilt from the message's own text, so nothing is kept for it."""
+        if action_id not in (F.PROGRESS_MORE, F.PROGRESS_LESS) or not where.get("ts"):
+            return
+        got = F.unfold(where.get("text") or "")
+        if got is None:
+            return
+        blocks = F.progress_blocks(*got, open=action_id == F.PROGRESS_MORE)
+        await self.slack.edit(where["channel"], where["ts"], where["text"], blocks=blocks)
+
     async def edit(self, conv, ts, text):
         """Edit one of its messages in a conversation (the approval notes)."""
         edit = getattr(self.slack, "edit", None)
@@ -504,7 +524,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
     mgr.secretary = SecretaryClient.from_config(_read_secret(f"{CONFIG}/secretary.yaml"))
     slack = SlackIO(slack_env["SLACK_BOT_TOKEN"], slack_env["SLACK_APP_TOKEN"], members,
                     mgr.may_use, mgr.on_message, os.path.join(workdir, "inbox"),
-                    engaged=state.engaged)
+                    engaged=state.engaged, on_action=mgr.on_action)
     mgr.slack = slack
 
     stop = asyncio.Event()
@@ -519,6 +539,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
     follower = asyncio.create_task(follow(
         state, workers, mgr.post, mgr.finished, stop, mention=mgr.mention, checkin=mgr.checkin,
         notes=mgr.approval_notes(),
+        post_folded=mgr.post_folded if mgr.folds_progress() else None,
         register=(lambda t: broker.register_task(t.worker, t.task_id, t.requester))
         if broker is not None else None))
     status_server = None

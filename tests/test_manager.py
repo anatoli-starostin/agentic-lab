@@ -281,7 +281,7 @@ def test_manifests():
     lab = registry.load(EXAMPLE)
     m = slack_manifest.for_agent(lab, "mgr-alice")
     assert {"files:read", "files:write", "app_mentions:read"} <= set(m["oauth_config"]["scopes"]["bot"])
-    assert m["settings"]["socket_mode_enabled"] and not m["settings"]["interactivity"]["is_enabled"]
+    assert m["settings"]["socket_mode_enabled"] and m["settings"]["interactivity"]["is_enabled"]
     a = slack_manifest.approvals(lab)
     assert a["oauth_config"]["scopes"]["bot"] == ["chat:write", "im:write", "im:history"]
     assert a["settings"]["interactivity"]["is_enabled"]
