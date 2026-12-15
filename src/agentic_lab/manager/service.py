@@ -371,7 +371,23 @@ class Manager:
         await self.slack.post(conv.channel, conv.thread_ts, reply)
 
     async def post(self, conv, text):
-        await self.slack.post(conv.channel, conv.thread_ts, text)
+        return await self.slack.post(conv.channel, conv.thread_ts, text)
+
+    async def edit(self, conv, ts, text):
+        """Edit one of its messages in a conversation (the approval notes)."""
+        edit = getattr(self.slack, "edit", None)
+        if edit is not None and ts:
+            await edit(conv.channel, ts, text)
+
+    def approval_notes(self):
+        """The follow-up's approval notes (followup.ApprovalNotes), with its broker."""
+        if self.broker is None:
+            return None
+        from .followup import ApprovalNotes
+        return ApprovalNotes(
+            self.broker, self.post, self.edit,
+            on=lambda h: bool((self.lab.humans.get(h) or {}).get("approvals_history")),
+            name=lambda h: ((self.lab.humans.get(h) or {}).get("name") or h).split()[0])
 
     async def machine_ready(self, conv_key, member, text, ok=True):
         """The secretary says a machine this manager had powered on for `member` is ready
@@ -502,6 +518,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
     GH.start(lab, agent_id, stop)       # a GitHub App identity: keep its token fresh
     follower = asyncio.create_task(follow(
         state, workers, mgr.post, mgr.finished, stop, mention=mgr.mention, checkin=mgr.checkin,
+        notes=mgr.approval_notes(),
         register=(lambda t: broker.register_task(t.worker, t.task_id, t.requester))
         if broker is not None else None))
     status_server = None

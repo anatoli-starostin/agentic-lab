@@ -1603,6 +1603,37 @@ async def _broker_timeouts(body=None):
         return r.json()
 
 
+async def _broker_history(member, days):
+    """The approvals history page's requests (`member`'s, or everyone's for None), from the
+    broker with the secretary's token."""
+    import httpx2
+    cfg = yaml.safe_load(_read_secret(f"{CONFIG}/broker.yaml") or "") or {}
+    if not (cfg.get("url") and cfg.get("token")):
+        raise RuntimeError("no broker configured for the secretary")
+    async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {cfg['token']}"},
+                                  timeout=20) as c:
+        r = await c.get(f"{cfg['url'].rstrip('/')}/v1/history",
+                        params={"days": days, **({"human": member} if member else {})})
+        if r.status_code >= 400:
+            raise RuntimeError(r.json().get("error") or r.status_code)
+        return r.json()["requests"]
+
+
+async def _broker_revoke(member, rid):
+    """The member the approvals page identified takes back what request `rid` granted."""
+    import httpx2
+    cfg = yaml.safe_load(_read_secret(f"{CONFIG}/broker.yaml") or "") or {}
+    if not (cfg.get("url") and cfg.get("token")):
+        raise RuntimeError("no broker configured for the secretary")
+    async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {cfg['token']}"},
+                                  timeout=10) as c:
+        r = await c.post(f"{cfg['url'].rstrip('/')}/v1/requests/{rid}/revoke",
+                         json={"human": member})
+        if r.status_code >= 400:
+            raise RuntimeError(r.json().get("error") or r.status_code)
+        return r.json()
+
+
 async def _activity(lab, manager, token):
     """A manager's activity right now (its status endpoint; #70)."""
     act = (await manager_status(lab, manager, token)).get("activity")
@@ -2001,6 +2032,11 @@ async def serve(lab_path, host, port):
                                                access=lambda m, a: log_access(lab, m, a),
                                                shape=lambda st, m: V.shape(st, lab, m),
                                                get_now=get_now,
+                                               get_history=_broker_history,
+                                               revoke=_broker_revoke,
+                                               sees_all=lambda m: V.sees_all(lab, m),
+                                               members=[h for h, x in lab.humans.items()
+                                                        if (x or {}).get("slack_user")],
                                                may_check=lambda m, h: m is not None and (
                                                    m == h or bool((lab.humans.get(m) or {})
                                                                   .get("admin")))),

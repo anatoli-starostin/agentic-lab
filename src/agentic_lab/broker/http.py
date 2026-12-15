@@ -233,7 +233,41 @@ def app(broker: Broker, tokens: dict[str, str]):
         except (BrokerError, KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
+    async def history(request: HttpRequest):
+        """The approvals history page's data (the secretary only; it shows each member their
+        own, admins everyone's): requests of the past `days`, newest first."""
+        agent = caller(request)
+        if not agent:
+            return denied()
+        if role(agent) != "secretary":
+            return denied(403, "the secretary only")
+        try:
+            q = request.query_params
+            days = min(max(float(q.get("days", 7)), 0.04), 90)
+            limit = min(max(int(q.get("limit", 500)), 1), 2000)
+            reqs = broker.history(q.get("human") or None, days, limit)
+        except (ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"requests": [r.view() for r in reqs]})
+
+    async def revoke(request: HttpRequest):
+        """Revoke a request's grants for the member the approvals page identified (the
+        secretary only: it passes the viewer's Tailscale identity as `human`)."""
+        agent = caller(request)
+        if not agent:
+            return denied()
+        if role(agent) != "secretary":
+            return denied(403, "the secretary only")
+        try:
+            d = await body(request)
+            req = broker.revoke(request.path_params["rid"], by_human=str(d["human"]))
+        except (BrokerError, KeyError, ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse(req.view())
+
     return Starlette(routes=[
+        Route("/v1/history", history, methods=["GET"]),
+        Route("/v1/requests/{rid}/revoke", revoke, methods=["POST"]),
         Route("/v1/overview", overview, methods=["GET"]),
         Route("/v1/timeouts", timeouts, methods=["GET", "POST"]),
         Route("/v1/auto", auto, methods=["GET", "POST"]),

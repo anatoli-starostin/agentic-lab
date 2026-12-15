@@ -155,15 +155,100 @@ async def _checkin(state, checkin, conv, t, view, why):
         _checking.discard(t.task_id)
 
 
+class ApprovalNotes:
+    """The thread's note about a task's pending approval, for members with the approvals
+    history (humans.<id>.approvals_history): one per request, said without mentioning them
+    while their bible is being checked, with the mention once it's theirs to answer, and
+    edited in place (Slack notifies nobody of an edit) once decided: "auto-approved by
+    Anatoly's permission bible (clause 3)", "denied by Anatoly", "not run: auto mode"."""
+
+    def __init__(self, broker, post, edit, on, name):
+        self.broker, self.post, self.edit, self.on, self.name = broker, post, edit, on, name
+
+
+def _what(r):
+    what = ((r.get("about") or {}).get("what") or r.get("detail") or "an action")[:160]
+    return what.replace("*", "").replace("_", " ").replace("`", "'").replace("~", "")
+
+
+def waiting_note(t, r, phase, mention, name):
+    if phase == "judging":
+        return (f"⏳ _{t.worker}_ needs an approval to {_what(r)}. Checking it against "
+                f"{name(t.requester)}'s permission bible…")
+    return (f"⏳ _{t.worker}_ is waiting for an approval from {mention(t.requester)} in their "
+            f"DM from the lab's approvals app: {_what(r)}.")
+
+
+def decided_note(t, r, name):
+    d = r.get("decision") or {}
+    act, by = d.get("action"), str(d.get("by") or "")
+    who, what = name(t.requester), _what(r)
+    clause = (d.get("bible") or {}).get("clause")
+    if act == "auto":
+        return (f"🤖 _{t.worker}_: {what}, not run: auto mode, and {who}'s permission bible "
+                "didn't settle it.")
+    if by.startswith("manager:"):
+        verb = "denied" if act == "deny" else "auto-approved"
+        return (f"{'⛔' if act == 'deny' else '✅'} _{t.worker}_: {what}, {verb} by {who}'s "
+                f"permission bible (clause {clause}).")
+    if act in ("once", "hour", "task"):
+        span = {"once": "", "hour": " for 1 hour", "task": " for this task"}[act]
+        return f"✅ _{t.worker}_: {what}, approved by {who}{span}."
+    if act == "deny":
+        return f"⛔ _{t.worker}_: {what}, denied by {who}."
+    if act == "timeout":
+        return f"⌛ _{t.worker}_: {what}, not answered in time, so denied."
+    return f"↩️ _{t.worker}_: {what}, withdrawn."
+
+
+async def _approval_notes(notes, t, conv, st, mention):
+    """Post, re-say or close the thread's notes of `t`'s requests (ApprovalNotes)."""
+    if st != "awaiting_approval" and not t.approval_notes:
+        return
+    try:
+        pend = [r for r in await notes.broker.pending() if r.get("task_id") == t.task_id]
+    except Exception as e:
+        log.warning("approval notes of %s: %s", t.task_id, e)
+        return
+    for r in pend:
+        phase = "judging" if (r.get("judge") or {}).get("state") == "waiting" else "asked"
+        n = t.approval_notes.get(r["id"])
+        if n and n.get("phase") == phase:
+            continue
+        text = waiting_note(t, r, phase, mention, notes.name)
+        if n:
+            if n.get("ts"):
+                await notes.edit(conv, n["ts"], text)
+            n["phase"] = phase
+        else:
+            t.approval_notes[r["id"]] = {"ts": await notes.post(conv, text), "phase": phase}
+    ids = {r["id"] for r in pend}
+    for rid, n in list(t.approval_notes.items()):
+        if rid in ids:
+            continue
+        try:
+            r = await notes.broker.get(rid)
+        except Exception as e:
+            log.warning("approval note of %s: %s", rid, e)
+            if getattr(e, "status", None) == 404:
+                del t.approval_notes[rid]
+            continue
+        if r.get("state") == "pending":
+            continue
+        if n.get("ts"):
+            await notes.edit(conv, n["ts"], decided_note(t, r, notes.name))
+        del t.approval_notes[rid]
+
+
 async def check_once(state, workers, post, finished, mention=lambda human: human,
-                     background=False, register=None, checkin=None):
+                     background=False, register=None, checkin=None, notes=None):
     """One round. `post(conv, text)` posts in a conversation; `finished(conv, task, view)`
     hands a finished task to the agent; `mention(human)` renders a human for Slack;
     `register(task)` registers a task with the broker (retried until it works).
     `background`: run each wrap-up (a whole agent turn) on its own, so a long one never
     holds up the other tasks' progress. `checkin(conv, task, view, why, since)`: the
     manager's turn about a task that looks stuck (the watchdog, `stalled`), quiet since
-    `since`."""
+    `since`. `notes`: ApprovalNotes, for members with the approvals history."""
     for t in state.open_tasks():
         if t.task_id in _wrapping or t.wrapup_next > time.time():
             continue
@@ -229,7 +314,13 @@ async def check_once(state, workers, post, finished, mention=lambda human: human
             t.progress_seen += 1                # one by one: a failed post isn't repeated
             state.save()
         st = view.get("state")
-        if st == "awaiting_approval" and not t.approval_noted:
+        if notes is not None and notes.on(t.requester):
+            try:
+                await _approval_notes(notes, t, conv, st, mention)
+            except Exception:
+                log.exception("approval notes of %s", t.task_id)
+            state.save()
+        elif st == "awaiting_approval" and not t.approval_noted:
             await post(conv, f"⏳ _{t.worker}_ is waiting for an approval from "
                              f"{mention(t.requester)} in their DM from the lab's approvals app.")
             t.approval_noted = True
@@ -285,12 +376,12 @@ async def _unreachable(state, post, mention, t):
 
 
 async def follow(state, workers, post, finished, stop: asyncio.Event, mention=None,
-                 register=None, checkin=None):
+                 register=None, checkin=None, notes=None):
     while not stop.is_set():
         try:
             await check_once(state, workers, post, finished,
                              mention or (lambda human: human), background=True,
-                             register=register, checkin=checkin)
+                             register=register, checkin=checkin, notes=notes)
         except Exception:
             log.exception("follow-up round failed")
         try:

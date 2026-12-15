@@ -617,6 +617,21 @@ continuations, `#` notes. Empty: the member decides everything.
   bible stays). (Until 2026-12-13: one summary line each in an hourly message, too little to
   tell what was run.) Grants show "given by <manager> (bible clause N)"; `always` ones last until
   revoked.
+- **The approvals history** (per member, `humans.<id>.approvals_history: true`; off by
+  default): what's decided without the member (under their bible, or not run in auto mode)
+  isn't posted to their DM; their DM keeps only what they must answer. Every request is on
+  the dashboard's `/approvals` page instead (the broker's `GET /v1/history`, the secretary
+  only), decided by them or not: outcome, clause and quote, the judge's reason, the agent's
+  reason and exactly what it asked, filterable by period and kind; a member sees their own,
+  admins everyone's (Tailscale identity, as for logs). **Revoke** there (the secretary passes
+  the viewer as `human` to `POST /v1/requests/<id>/revoke`) works only for the member the
+  request was for. Lab Approvals' Home tab (its manifest has `home_tab` and
+  `app_home_opened`) shows what waits for them, the past day's counts, and links the page.
+  In the conversation a task came from, the manager's "waiting for an approval" note is one
+  per request: while the bible is checked it doesn't mention the member, once it's theirs it
+  does, and when decided it's **edited in place** ("…, auto-approved by Anatoly's permission
+  bible (clause 3)", "…, denied by Anatoly", "…, not run: auto mode"); Slack notifies nobody of
+  an edit.
 
 ### 6.4 Secrets
 
