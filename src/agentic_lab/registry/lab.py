@@ -81,7 +81,10 @@ _HUMAN = {"name": (str, False), "slack_user": (str, False), "channels": (list, F
           "auto_mode": (bool, False),
           # decisions taken without them (bible, auto mode) go to the approvals history
           # page, not their DM, and the thread's waiting note is edited once decided
-          "approvals_history": (bool, False)}
+          "approvals_history": (bool, False),
+          # a seat without Slack (e.g. a shared agent's own Claude account): this member
+          # gets its approval requests and bible proposals in their DM, and decides them
+          "approver": (str, False)}
 _CHANNEL = {"type": (str, True), "timeout_s": (int, False), "on_timeout": (str, False)}
 _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           "model": (str, False), "access": (str, False), "workdir": (str, False),
@@ -97,7 +100,16 @@ _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           "workspaces": (dict, False),
           # a manager: progress lines in small print, a long one folded with a Details
           # button (its Slack app needs interactivity: `lab slack-manifest <manager>`)
-          "fold_progress": (bool, False)}
+          "fold_progress": (bool, False),
+          # a manager: its own instructions, from the admins, added to its system prompt
+          "instructions": (str, False),
+          # a manager: it works on its own, around the clock (manager/routines.py)
+          "loops": (list, False),
+          # a manager: it may DM any member on its own, at most this many a day each
+          "dm_members": (int, False),
+          # a manager: channels whose top level is one conversation with it (it sees every
+          # message there, answers at the top level, and may join in unasked; slackio.py)
+          "flat_channels": (list, False)}
 _HOST = {"kind": (str, True), "provider": (str, False), "instance": (str, False),
          "region": (str, False),        # AWS: the instance's region (required with instance:)
          # minutes idle before the secretary stops it (cloud hosts: required; 0: never)
@@ -124,7 +136,10 @@ POOL_FIRST_PORT, POOL_MORE_PORTS = 8770, 8780   # the first member's worker, the
 # App (app_id; named by its slug, it appears as <slug>[bot]; its private key via the intake)
 _GH_ACCOUNT = {"email": (str, False),                       # default: its noreply address
                "expires": ((dt.date, type(None)), False),   # a bot account's token expiry
-               "app_id": (int, False), "installation_id": (int, False)}
+               "app_id": (int, False), "installation_id": (int, False),
+               # the bot's GitHub login, when the entry's name isn't it: a second token of
+               # the same bot account (e.g. limited to fewer repositories, for one agent)
+               "login": (str, False)}
 _REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/(?:\*|[A-Za-z0-9_.*-]+)$")
 _GH_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 _CRED = {"name": (str, True), "host": (str, True), "expires": ((dt.date, type(None)), True),
@@ -247,7 +262,9 @@ class Lab:
 
     def github_login(self, account):
         """How the identity appears on GitHub: an app as `<slug>[bot]`."""
-        return f"{account}[bot]" if self.github_is_app(account) else account
+        if self.github_is_app(account):
+            return f"{account}[bot]"
+        return (self.github_accounts.get(account) or {}).get("login") or account
 
     def github_email(self, account):
         """The commit email (its noreply address unless lab.yaml says; for an app,
@@ -491,6 +508,13 @@ def check(lab: Lab, today: dt.date | None = None):
             E(where, "'slack_app' applies to managers only")
         if role != "manager" and "turn_budget_min" in a:
             E(where, "'turn_budget_min' applies to managers only")
+        for key in ("instructions", "loops", "dm_members", "flat_channels"):
+            if role != "manager" and key in a:
+                E(where, f"'{key}' applies to managers only")
+        if role == "manager":
+            from ..manager import routines as RT
+            for w, msg in RT.check_agent(a):
+                E(f"{where}.{w}", msg)
         if "workspaces" in a:
             if role != "manager":
                 E(where, "'workspaces' applies to managers only")
@@ -539,6 +563,9 @@ def check(lab: Lab, today: dt.date | None = None):
                 E(where, "must be the bot's GitHub login (letters, digits, '-')")
             if not _fields(acc or {}, _GH_ACCOUNT, where, issues):
                 continue
+            if (acc or {}).get("login") is not None and (
+                    (acc or {}).get("app_id") or not _GH_LOGIN.match(acc["login"])):
+                E(where, "login: a bot account's GitHub login (not for a GitHub App)")
             exp = (acc or {}).get("expires")
             if isinstance(exp, dt.date):
                 left = (exp - today).days
@@ -603,6 +630,17 @@ def check(lab: Lab, today: dt.date | None = None):
                                       "run as lab-secretary); give it any display_name")
     for hid, h in lab.humans.items():
         mine = [aid for aid in roles.get("manager", []) if lab.agents[aid].get("human") == hid]
+        appr = (h or {}).get("approver")
+        if appr is not None:
+            ah = lab.humans.get(appr)
+            if appr == hid or ah is None:
+                E(f"humans.{hid}", f"approver {appr!r} must be another human in humans")
+            elif not (ah or {}).get("slack_user") or (ah or {}).get("approver"):
+                E(f"humans.{hid}", f"approver {appr!r} needs a slack_user of their own")
+            if (h or {}).get("slack_user"):
+                E(f"humans.{hid}", "has a slack_user and an approver: their requests go to "
+                                   "them; leave out the approver")
+            continue                # their requests go to the approver's DM
         if mine and not (h or {}).get("channels"):
             E(f"humans.{hid}", "has a manager but no permission channel")
         if mine and not (h or {}).get("slack_user"):

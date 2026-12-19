@@ -31,8 +31,12 @@ def humans_from_lab(lab):
     out = {}
     for hid, h in lab.humans.items():
         h = h or {}
-        dm = next((c for c in h.get("channels") or [] if c.get("type") == "slack_dm"), {})
-        out[hid] = {"slack_user": h.get("slack_user"),
+        dm = next((c for c in h.get("channels") or (lab.humans.get(h.get("approver")) or {})
+                   .get("channels") or [] if c.get("type") == "slack_dm"), {})
+        appr = h.get("approver")        # a seat without Slack: its approver decides
+        ah = (lab.humans.get(appr) or {}) if appr else {}
+        out[hid] = {"slack_user": h.get("slack_user") or ah.get("slack_user"),
+                    "approver": appr,
                     "timeout_s": dm.get("timeout_s", DEFAULT_TIMEOUT_S),   # None: no timeout
                     "permission_bible": bool(h.get("permission_bible")),  # #133
                     "auto_mode": bool(h.get("auto_mode")),
