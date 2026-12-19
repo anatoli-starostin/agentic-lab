@@ -270,3 +270,23 @@ def test_a_world_clock_beside_the_cards(tmp_path, repo):
     lab.data["portal"]["clocks"] = [{"city": "Atlantis", "tz": "Ocean/Atlantis"}, "x"]
     errs = " ".join(str(i) for i in registry.check(lab) if i.level == "error")
     assert "portal.clocks[0]" in errs and "portal.clocks[1]" in errs
+
+
+def test_the_viewers_address_isnt_rewritten_by_x_forwarded_for(tmp_path, repo, monkeypatch):
+    """tailscale serve sends X-Forwarded-For; with uvicorn's proxy_headers on, the client
+    became the viewer's tailnet address and every viewer was anonymous (gateway 403)."""
+    import threading
+    import uvicorn
+    from agentic_lab.portal import service
+    data = portal_lab().data
+    data["portal"]["content"]["repo"] = f"file://{repo}"
+    lab_path = tmp_path / "lab.yaml"
+    lab_path.write_text(yaml.safe_dump(data))
+    got = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: got.update(kw))
+    monkeypatch.setattr(threading, "Thread", lambda **kw: type("T", (), {"start": lambda s: None})())
+    real_build = service.build
+    monkeypatch.setattr(service, "build", lambda p: real_build(
+        p, config=str(tmp_path / "cfg"), state=str(tmp_path / "st")))
+    service.serve(str(lab_path), "127.0.0.1", 8790)
+    assert got["proxy_headers"] is False and got["host"] == "127.0.0.1"
