@@ -622,7 +622,8 @@ async def serve(lab_path, agent_id, host=None, port=None):
     mgr.secretary = SecretaryClient.from_config(_read_secret(f"{CONFIG}/secretary.yaml"))
     slack = SlackIO(slack_env["SLACK_BOT_TOKEN"], slack_env["SLACK_APP_TOKEN"], members,
                     mgr.may_use, mgr.on_message, os.path.join(workdir, "inbox"),
-                    engaged=state.engaged, on_action=mgr.on_action)
+                    engaged=state.engaged, on_action=mgr.on_action,
+                    flat=a.get("flat_channels") or ())
     mgr.slack = slack
 
     stop = asyncio.Event()

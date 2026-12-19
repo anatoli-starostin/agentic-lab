@@ -219,3 +219,54 @@ def test_a_second_token_of_the_same_bot_account():
     assert lab.github_login("flash-bot") == "flash-bot"
     lab.data["github"]["accounts"]["keeper-bot"]["login"] = "not a login!"
     assert "login: a bot account's GitHub login" in " ".join(errors(lab))
+
+
+def _flat_io(got):
+    from agentic_lab.slackio import SlackIO
+    io = SlackIO.__new__(SlackIO)
+    io.members, io.me, io.engaged, io.flat = {"U-ALICE": "alice"}, "U-BOT", set(), {"C-KEEP"}
+    io.may_use = lambda h: (True, "")
+
+    async def on_message(msg):
+        got.append(msg)
+
+    async def recent(channel, ts):
+        return ["DeepKeep: What does order mean to you?"]
+    io.on_message, io.channel_recent = on_message, recent
+    return io
+
+
+def test_a_flat_channel_is_one_conversation_answered_at_the_top():
+    got = []
+    io = _flat_io(got)
+
+    def ev(**kw):
+        asyncio.run(io._on_event({"type": "message", "user": "U-ALICE", "ts": "5.0",
+                                  "channel": "C-KEEP", "text": "hi all", **kw}))
+    ev()                                            # not addressed to it: it sees it
+    m = got[-1]
+    assert (m.thread_ts, m.mentioned, m.private) == (None, False, False)
+    assert m.channel_recent == ["DeepKeep: What does order mean to you?"]
+    ev(type="app_mention", text="<@U-BOT> what do you think?")
+    assert (got[-1].thread_ts, got[-1].mentioned) == (None, True)
+    ev(text="<@U-BOT> what do you think?")          # the same mention as a message: once
+    assert len(got) == 2
+    ev(channel="C-OTHER")                           # another channel's top level: not its
+    ev(thread_ts="4.0")                             # a thread it isn't in: as anywhere
+    assert len(got) == 2
+    ev(type="app_mention", channel="C-OTHER", text="<@U-BOT> hi")
+    assert got[-1].thread_ts == "5.0"               # elsewhere: answered in a thread
+    from agentic_lab.manager.state import ManagerState
+    import tempfile
+    st = ManagerState(tempfile.mkdtemp())
+    assert st.conversation("C-KEEP", None).key == "C-KEEP"
+
+
+def test_flat_channels_in_lab_yaml():
+    lab = keeper_lab()
+    lab.data["agents"]["mgr-keeper"]["flat_channels"] = ["C-KEEP"]
+    assert "flat_channels" in " ".join(errors(lab))             # not a channel id
+    lab.data["agents"]["mgr-keeper"]["flat_channels"] = ["C0CS22ZRG6M"]
+    assert errors(lab) == []
+    lab.data["agents"]["worker-a"]["flat_channels"] = ["C0CS22ZRG6M"]
+    assert "'flat_channels' applies to managers only" in " ".join(errors(lab))

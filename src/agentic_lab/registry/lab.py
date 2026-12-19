@@ -104,7 +104,10 @@ _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           # a manager: it works on its own, around the clock (manager/routines.py)
           "loops": (list, False),
           # a manager: it may DM any member on its own, at most this many a day each
-          "dm_members": (int, False)}
+          "dm_members": (int, False),
+          # a manager: channels whose top level is one conversation with it (it sees every
+          # message there, answers at the top level, and may join in unasked; slackio.py)
+          "flat_channels": (list, False)}
 _HOST = {"kind": (str, True), "provider": (str, False), "instance": (str, False),
          "region": (str, False),        # AWS: the instance's region (required with instance:)
          # minutes idle before the secretary stops it (cloud hosts: required; 0: never)
@@ -503,7 +506,7 @@ def check(lab: Lab, today: dt.date | None = None):
             E(where, "'slack_app' applies to managers only")
         if role != "manager" and "turn_budget_min" in a:
             E(where, "'turn_budget_min' applies to managers only")
-        for key in ("instructions", "loops", "dm_members"):
+        for key in ("instructions", "loops", "dm_members", "flat_channels"):
             if role != "manager" and key in a:
                 E(where, f"'{key}' applies to managers only")
         if role == "manager":

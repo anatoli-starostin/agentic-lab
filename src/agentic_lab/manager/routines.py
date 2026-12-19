@@ -73,6 +73,10 @@ def check_agent(a):
             names.add(r["name"])
         if isinstance(r.get("prompt"), str) and not r["prompt"].strip():
             out.append((w, "prompt is empty"))
+    flat = a.get("flat_channels")
+    if isinstance(flat, list) and not all(
+            isinstance(c, str) and c[:1] in "CG" and c.isalnum() for c in flat):
+        out.append(("flat_channels", "a list of Slack channel ids (C… or G…)"))
     d = a.get("dm_members")
     if isinstance(d, int) and not isinstance(d, bool) and not 0 <= d <= 50:
         out.append(("dm_members", "must be between 0 and 50 (a day, per member)"))
