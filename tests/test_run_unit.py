@@ -236,6 +236,18 @@ def test_when_it_cant_tell_it_doesnt_wait(tmp_path):
     assert slept == [1, 1, 1]
 
 
+def _wait_started(rs, run_id, ready, timeout=10):
+    """The job is running (its first command made `ready`) and run-exec has recorded its
+    pid: the job can win that race on a busy machine, and the status has no pid yet."""
+    import time
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if ready.exists() and rs._status(run_id).get("pid"):
+            return
+        time.sleep(0.05)
+    raise AssertionError("the run didn't start within %s s" % timeout)
+
+
 def _run_exec_in_child(tmp_path, run_id, procs, setup=""):
     import sys
     code = (f"import sys; from agentic_lab.worker import runs as R; {setup}"
@@ -256,9 +268,7 @@ def test_a_stopped_run_is_recorded_when_the_job_has_really_ended(tmp_path):
     procs = tmp_path / "cgroup.procs"
     proc = _run_exec_in_child(tmp_path, r["id"], str(procs))
     procs.write_text(f"{proc.pid} 424242")          # the job (inside bwrap) still there
-    deadline = time.time() + 10
-    while not ready.exists() and time.time() < deadline:
-        time.sleep(0.05)
+    _wait_started(rs, r["id"], ready)
     os.killpg(rs._status(r["id"])["pid"], signal.SIGTERM)   # the wrapper's side ends...
     proc.send_signal(signal.SIGTERM)                         # ...and run-exec is told
     time.sleep(1.5)
@@ -283,9 +293,7 @@ def test_a_job_past_its_grace_period_is_recorded_as_killed_without_a_second_term
     procs = tmp_path / "cgroup.procs"
     proc = _run_exec_in_child(tmp_path, r["id"], str(procs), setup="R.STOP_WAIT_MAX_S = 1; ")
     procs.write_text(f"{proc.pid} 424242")          # the job never ends by itself
-    deadline = time.time() + 10
-    while not ready.exists() and time.time() < deadline:
-        time.sleep(0.05)
+    _wait_started(rs, r["id"], ready)
     os.killpg(rs._status(r["id"])["pid"], signal.SIGTERM)
     proc.send_signal(signal.SIGTERM)
     time.sleep(2.5)
@@ -306,3 +314,29 @@ def test_a_normal_run_is_recorded_as_before(tmp_path):
     assert proc.wait(10) == 0
     st = rs._status(r["id"])
     assert st["state"] == "exited" and st["exit_code"] == 3 and st["ended"]
+
+
+def test_a_stop_is_recognised_even_when_the_job_ends_before_run_exec_hears_of_it(tmp_path):
+    """systemd TERMs the job and run-exec at nearly the same moment; if run-exec reaps the
+    job before its own TERM arrives, it took the stop for a plain exit and left at once,
+    without waiting for the job's other processes (they'd be TERMed a second time). A job
+    ended by TERM is a stop. Here run-exec's own TERM never comes at all."""
+    import signal
+    import time
+    rs = runs(tmp_path)
+    ready = tmp_path / "ready"
+    r = rs.start("t-1", "x", f"touch {ready}; sleep 30", requester="alice",
+                 policy={"allowWrite": ["/w"], "denyRead": ["/s"]})
+    procs = tmp_path / "cgroup.procs"
+    proc = _run_exec_in_child(tmp_path, r["id"], str(procs))
+    procs.write_text(f"{proc.pid} 424242")          # the job's other processes still there
+    _wait_started(rs, r["id"], ready)
+    os.killpg(rs._status(r["id"])["pid"], signal.SIGTERM)   # only the job is told
+    deadline = time.time() + 10
+    while rs._status(r["id"]).get("state") != "stopped" and time.time() < deadline:
+        time.sleep(0.05)
+    assert rs._status(r["id"])["state"] == "stopped"
+    assert proc.poll() is None                      # it waits for the rest of the job
+    procs.write_text(f"{proc.pid}")
+    assert proc.wait(10) == 0
+    assert rs._status(r["id"])["state"] == "stopped" and rs._status(r["id"])["ended"]
