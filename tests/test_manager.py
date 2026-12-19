@@ -944,3 +944,12 @@ def test_a_shared_managers_turn_gets_that_members_memory_folder(tmp_path):
 async def _quick(self):
     from claude_agent_sdk import AssistantMessage, TextBlock
     yield AssistantMessage(content=[TextBlock(text="ok")], model="m")
+
+
+def test_quiet_http_runs():
+    """#162 called logging in cli.py, which imports it only inside functions: every service
+    crashed at start."""
+    import logging
+    from agentic_lab.cli import quiet_http
+    quiet_http()
+    assert logging.getLogger("httpx").level == logging.WARNING
