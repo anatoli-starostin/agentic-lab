@@ -1101,6 +1101,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-12-19 | **A manager of the lab's own**: a seat without Slack decided by its `approver`, `instructions` for one manager, `loops` (it works on its own, around the clock, once its controller starts it) and `dm_members` (it may write to members, a few a day each). |
 | 2026-12-19 | **Managers' git workspaces**: one clone per repository, a worktree per branch held by one conversation at a time, removed by code when its pull request is done and never with unpushed work, capped. |
 | 2026-12-19 | **The portal**: the lab's pages live in git (a folder of a protected branch, changed by pull request) and are served from it; dashboards are client code; their live data lives in a bucket or W&B, read through a read-only gateway that holds the keys. |
+| 2026-12-19 | **A deploy is checked and planned by the pinned framework**, not the one installed on the secretary's host: when they differ, `deploy()` runs in a child process on the pinned checkout's code (the parent keeps the deploy lock). A lab.yaml using a new framework's settings was refused, or planned without them, by the old code. |
 
 ## 14. Open questions
 

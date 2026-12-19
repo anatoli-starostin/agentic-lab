@@ -357,13 +357,34 @@ def cmd_apply(args):
 
 
 def deploy(lab_path, info, source, admin, hosts=None, allow_missing=False, self_admin=None,
-           only_behind=None, locked=False):
+           only_behind=None, locked=False, behind=None):
     """Ship `lab_path` (already the reviewed one) and framework `source` to the hosts.
     `only_behind(commit)`: a catch-up (#61): only hosts on a reviewed commit for which it
     says True (strictly older), and each host checks for active work before it applies;
-    one line per host says what happened (`CATCH-UP <host> <outcome>`). `locked`: the
-    caller holds the deploy lock."""
+    one line per host says what happened (`CATCH-UP <host> <outcome>`); `behind`: (config
+    repo, commit) to build it from, which a delegated deploy can carry. `locked`: the
+    caller holds the deploy lock.
+
+    The pinned framework checks and plans the deploy, not the one installed here: a lab.yaml
+    that uses what the new framework adds is refused by the old one's check, and planned
+    without it. So when the running code isn't `source`'s, the deploy runs in a child
+    process on `source`'s code (this process keeps the deploy lock)."""
     import os
+    if behind and only_behind is None:
+        from . import configrepo as _CR
+        only_behind = (lambda old: _CR.is_older(behind[0], old, behind[1]))
+    if needs_pinned_code(source):
+        held = None if locked else deploy_lock()    # this process holds it for the child
+        if held is False:
+            sys.exit("lab apply: a deploy is already running; try again when it's done")
+        try:
+            return deploy_pinned(source, {"lab_path": lab_path, "info": info, "admin": admin,
+                                          "hosts": hosts, "allow_missing": allow_missing,
+                                          "self_admin": self_admin, "behind": behind,
+                                          "locked": True})
+        finally:
+            if held:
+                os.close(held)
 
     from . import configrepo as CR
     from . import lock
@@ -464,6 +485,50 @@ def deploy_lock(path=DEPLOY_LOCK):
     return fd
 
 
+PINNED_ENV = "LAB_DEPLOY_PINNED"     # set in a delegated deploy: never delegate again
+
+
+def needs_pinned_code(source):
+    """Is this process running a framework other than `source`'s checkout?"""
+    import os
+    if os.environ.get(PINNED_ENV) or not source:
+        return False
+    src = os.path.join(os.path.realpath(source), "src")
+    if not os.path.isfile(os.path.join(src, "agentic_lab", "cli.py")):
+        return False
+    here = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+    return not here.startswith(src + os.sep)
+
+
+def deploy_pinned(source, args, run=None):
+    """Run deploy() on `source`'s code (lab _deploy-pinned), with this Python. Its output
+    goes where ours does. Returns its exit code."""
+    import json
+    import os
+    import subprocess
+    import sys
+    print(f"deploying with the pinned framework's code ({source})", flush=True)
+    env = {**os.environ, PINNED_ENV: "1",
+           "PYTHONPATH": os.path.join(os.path.realpath(source), "src")}
+    r = (run or subprocess.run)([sys.executable, "-m", "agentic_lab.cli", "_deploy-pinned"],
+                                input=json.dumps({**args, "source": source}), text=True, env=env)
+    return r.returncode
+
+
+def cmd_deploy_pinned(args):
+    import json
+    import sys
+    a = json.load(sys.stdin)
+    try:
+        return deploy(a["lab_path"], a["info"], a["source"], a["admin"], a.get("hosts"),
+                      a.get("allow_missing", False), a.get("self_admin"),
+                      locked=a.get("locked", True),
+                      behind=tuple(a["behind"]) if a.get("behind") else None)
+    except SystemExit as e:
+        print(e, flush=True)
+        return 1
+
+
 def cmd_apply_main(args):
     """The secretary's root command (sudoers): deploy the config repo's main. Starts the
     deployment as its own systemd unit (the secretary's service restarts during it) and
@@ -560,8 +625,7 @@ def cmd_apply_main(args):
                     allow_missing=True,
                     self_admin={k: cfg[k] for k in ("config_url", "lab_rel", "framework_source",
                                                     "framework_owner")},
-                    only_behind=(lambda old: CR.is_older(config, old, commit)) if commit
-                    else None, locked=held is not None)
+                    behind=(config, commit) if commit else None, locked=held is not None)
     except SystemExit as e:
         print(e, flush=True)
         rc = 1
@@ -839,6 +903,9 @@ def main(argv=None):
     iserve.add_argument("--client", default="/opt/agentic-lab/client/lab-member.py",
                         help="the member client file to serve")
     iserve.set_defaults(fn=cmd_intake_serve)
+
+    dp = sub.add_parser("_deploy-pinned", help=argparse.SUPPRESS)   # deploy() on pinned code
+    dp.set_defaults(fn=cmd_deploy_pinned)
 
     po = sub.add_parser("portal", help="the lab's portal (pages and dashboards)")
     posub = po.add_subparsers(dest="pcmd", required=True)
