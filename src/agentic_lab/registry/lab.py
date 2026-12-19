@@ -101,8 +101,8 @@ _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           "fold_progress": (bool, False),
           # a manager: its own instructions, from the admins, added to its system prompt
           "instructions": (str, False),
-          # a manager: its own turns on a schedule, nobody asking (manager/routines.py)
-          "routines": (list, False),
+          # a manager: it works on its own, around the clock (manager/routines.py)
+          "loops": (list, False),
           # a manager: it may DM any member on its own, at most this many a day each
           "dm_members": (int, False)}
 _HOST = {"kind": (str, True), "provider": (str, False), "instance": (str, False),
@@ -498,7 +498,7 @@ def check(lab: Lab, today: dt.date | None = None):
             E(where, "'slack_app' applies to managers only")
         if role != "manager" and "turn_budget_min" in a:
             E(where, "'turn_budget_min' applies to managers only")
-        for key in ("instructions", "routines", "dm_members"):
+        for key in ("instructions", "loops", "dm_members"):
             if role != "manager" and key in a:
                 E(where, f"'{key}' applies to managers only")
         if role == "manager":

@@ -293,10 +293,12 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
     may do on its own, so nothing waits on anyone.
   - **`instructions`**: the admins' words for it alone, added to its system prompt after
     the lab's `agent_notes` (which they never widen).
-  - **`routines`**: turns of its own on a schedule (`every_min`, at least 10), nobody asking:
-    each a fresh session (its memory carries what it learnt) for its own seat, its reply
-    posted in the routine's `channel` unless it has nothing to say. A run still going isn't
-    doubled; the last run is kept on disk, so a restart doesn't repeat it.
+  - **`loops`**: it works on its own, around the clock, nobody asking (e.g. through a task
+    list its instructions name): one run at a time, each a fresh session (its memory
+    carries what it learnt) for its own seat; the next starts `pause_min` after one ends,
+    `idle_min` after one that found nothing to do (`<idle>`). What it says goes to the
+    loop's `channel`, only when there is something to say. When the next run is due is
+    kept on disk, so a restart doesn't make it run early.
   - **`dm_members: N`**: it may write to any member in a DM (`dm_member`), at most N a day
     each; their DM conversation is told what it wrote, so a reply is understood.
 
@@ -1051,7 +1053,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-12-09 | **A manager can steer a running task** (`note_to_task`, #123): a note on the task, delivered after the worker's current step, rather than cancel-and-resubmit or a follow-up task. |
 | 2026-12-09 | **Permission bibles** (#133): a manager decides its member's requests by the member's own exact rules, which only the member changes (approving its manager's proposal in Lab Approvals). Judged in an isolated Opus call, checked in code (quoted clause, scope), anything unsure goes to the member; switched on per member in lab.yaml. |
 | 2026-12-13 | **Bibles after a trial** (#133): the judge sees all the member's messages of the past day and the lab's facts (their machines, held shared VMs) and judges the clause, not the work; **auto mode** (decided by the bible alone, nobody waits; `auto` clauses); the lab's **default bible** in lab.yaml. |
-| 2026-12-19 | **A manager of the lab's own**: a seat without Slack decided by its `approver`, `instructions` for one manager, `routines` (its own turns on a schedule) and `dm_members` (it may write to members, a few a day each). |
+| 2026-12-19 | **A manager of the lab's own**: a seat without Slack decided by its `approver`, `instructions` for one manager, `loops` (it works on its own, around the clock) and `dm_members` (it may write to members, a few a day each). |
 
 ## 14. Open questions
 

@@ -2,12 +2,14 @@
 
 - `instructions`: the admins' words for this one manager (its purpose, how it works),
   added to its system prompt after the lab's agent_notes.
-- `routines`: turns of its own on a schedule, nobody asking: `{name, every_min, prompt,
-  channel}`. Each run is a fresh session (its memory carries what it learnt), in a
-  conversation of its own whose replies go to `channel` (a Slack channel id), unless it
-  has nothing to say (<silent>). The member a run is for is the manager's own `human`:
-  its seat, its permission bible, its approver. A run still going when the next is due
-  isn't doubled; the last run of each is kept on disk, so a restart doesn't run it again.
+- `loops`: it works on its own, nobody asking, around the clock: `{name, prompt, channel,
+  pause_min, idle_min}`. A run is a turn of its own (a fresh session; its memory carries
+  what it learnt) for the manager's own `human` (its seat, permission bible, approver),
+  e.g. "take the next item of your task list and work on it". When a run ends the next
+  starts `pause_min` later; after a run that found nothing to do (it replied <idle>),
+  `idle_min` later. What it says goes to `channel` (a Slack channel id), unless it has
+  nothing to say (<silent>, <idle>). One run at a time per loop; when the next is due is
+  kept on disk, so a restart doesn't make it run early.
 - `dm_members`: it may write to any member in a DM on its own (dm_member), at most this
   many a day to each. Their reply is a conversation like any other, which is told what
   it wrote.
@@ -22,15 +24,17 @@ import time
 
 log = logging.getLogger("agentic_lab.manager")
 
-MIN_EVERY = 10          # minutes: the shortest schedule a routine may have
+IDLE = "<idle>"         # a loop's run found nothing to do: the longer pause
 MAX_INSTRUCTIONS = 8000  # characters: it's in every one of its sessions' system prompt
 MAX_DM = 3000           # characters of one DM
 TICK_S = 30
-_ROUTINE = {"name": str, "every_min": int, "prompt": str, "channel": str}
+_LOOP = {"name": str, "prompt": str, "channel": str, "pause_min": int, "idle_min": int}
+_LOOP_REQUIRED = ("name", "prompt", "channel")
+DEFAULT_PAUSE_MIN, DEFAULT_IDLE_MIN = 2, 15
 
 
 def check_agent(a):
-    """[(where, message)] for a manager's instructions, routines and dm_members."""
+    """[(where, message)] for a manager's instructions, loops and dm_members."""
     out = []
     ins = a.get("instructions")
     if isinstance(ins, str):
@@ -40,19 +44,24 @@ def check_agent(a):
             out.append(("instructions", f"is {len(ins)} characters; keep it under "
                                         f"{MAX_INSTRUCTIONS} (link to a document for more)"))
     names = set()
-    for i, r in enumerate(a.get("routines") or [] if isinstance(a.get("routines"), list)
-                          else []):
-        w = f"routines[{i}]"
+    loops = a.get("loops")
+    for i, r in enumerate(loops if isinstance(loops, list) else []):
+        w = f"loops[{i}]"
         if not isinstance(r, dict):
-            out.append((w, "must be a mapping {name, every_min, prompt, channel}"))
+            out.append((w, "must be a mapping {name, prompt, channel, pause_min, idle_min}"))
             continue
-        for k, t in _ROUTINE.items():
-            if not isinstance(r.get(k), t) or isinstance(r.get(k), bool):
+        for k, t in _LOOP.items():
+            v = r.get(k)
+            if (v is None and k in _LOOP_REQUIRED) or (
+                    v is not None and (not isinstance(v, t) or isinstance(v, bool))):
                 out.append((w, f"needs {k} ({t.__name__})"))
-        for k in set(r) - set(_ROUTINE):
+        for k in set(r) - set(_LOOP):
             out.append((w, f"unknown key {k!r}"))
-        if isinstance(r.get("every_min"), int) and r["every_min"] < MIN_EVERY:
-            out.append((w, f"every_min must be at least {MIN_EVERY}"))
+        p, idle = _pauses(r)
+        if isinstance(p, int) and not 0 <= p <= 1440:
+            out.append((w, "pause_min must be between 0 and 1440"))
+        if isinstance(idle, int) and isinstance(p, int) and not p <= idle <= 1440:
+            out.append((w, "idle_min must be between pause_min and 1440"))
         if isinstance(r.get("name"), str):
             if not r["name"] or not r["name"].replace("-", "").isalnum():
                 out.append((w, "name: letters, digits and '-'"))
@@ -76,13 +85,22 @@ def instructions(a):
             "They come after the lab's rules above and never widen them:\n" + text + "\n")
 
 
+def _pauses(r):
+    return (r.get("pause_min", DEFAULT_PAUSE_MIN),
+            r.get("idle_min", max(DEFAULT_IDLE_MIN, r.get("pause_min", DEFAULT_PAUSE_MIN))
+                  if isinstance(r.get("pause_min", 0), int) else None))
+
+
 def run_prompt(r, now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
-    return (f"[lab] Routine \"{r['name']}\" (every {r['every_min']} min), {now:%Y-%m-%d %H:%M} "
-            "UTC. Nobody asked for this turn: it's your own initiative, as your instructions "
-            "say. Your reply is posted in your channel; if there's nothing worth saying, "
-            "reply exactly <silent>. Approvals in this turn are decided for your own seat "
-            "(its permission bible); what it doesn't settle isn't run.\n\n" + r["prompt"])
+    return (f"[lab] Your own work (\"{r['name']}\"), {now:%Y-%m-%d %H:%M} UTC. Nobody asked "
+            "for this turn: you work on your own, around the clock, as your instructions say. "
+            "Your next turn like this starts a few minutes after this one ends, so do one "
+            "meaningful step and leave the list in order for the next. What you reply is "
+            f"posted in your channel: say only what people should know. If there's nothing "
+            f"worth saying, reply exactly <silent>; if there was nothing to do, reply exactly "
+            f"{IDLE} (you then rest longer). Approvals in this turn are decided for your own "
+            "seat (its permission bible); what it doesn't settle isn't run.\n\n" + r["prompt"])
 
 
 class _JsonFile:
@@ -102,14 +120,13 @@ class _JsonFile:
 
 
 class Schedule(_JsonFile):
-    """When each routine last ran (time.time()), on disk."""
+    """When each loop may run next (time.time()), on disk."""
 
-    def due(self, routines, now):
-        return [r for r in routines if r["name"] not in self.data
-                or now - float(self.data[r["name"]]) >= 60 * r["every_min"]]
+    def due(self, loops, now):
+        return [r for r in loops if now >= float(self.data.get(r["name"]) or 0)]
 
-    def ran(self, name, now):
-        self.data[name] = now
+    def next_at(self, name, at):
+        self.data[name] = at
         self.save()
 
 
@@ -126,27 +143,30 @@ class DMLog(_JsonFile):
         self.save()
 
 
-async def loop(routines, run, schedule, stop, clock=time.time, tick_s=TICK_S):
-    """Run each routine when due (`run(routine)` is a coroutine), one at a time each."""
+async def loop(loops, run, schedule, stop, clock=time.time, tick_s=TICK_S):
+    """Run each loop when due: `run(loop)` is a coroutine returning True when the run found
+    nothing to do. One run at a time per loop; the next is due its pause after it ends."""
     running = {}
+
+    async def one(r):
+        idle = False
+        try:
+            idle = bool(await run(r))
+        except Exception:
+            log.exception("loop %s failed", r.get("name"))
+        pause, idle_pause = _pauses(r)
+        schedule.next_at(r["name"], clock() + 60 * (idle_pause if idle else pause))
+
     while not stop.is_set():
         now = clock()
-        for r in schedule.due(routines, now):
+        for r in schedule.due(loops, now):
             t = running.get(r["name"])
             if t is not None and not t.done():
-                continue                # still going: not doubled
-            schedule.ran(r["name"], now)
-            running[r["name"]] = asyncio.create_task(_safe(run, r))
+                continue                # still going: one at a time
+            running[r["name"]] = asyncio.create_task(one(r))
         try:
             await asyncio.wait_for(stop.wait(), tick_s)
         except asyncio.TimeoutError:
             pass
     for t in running.values():
         t.cancel()
-
-
-async def _safe(run, r):
-    try:
-        await run(r)
-    except Exception:
-        log.exception("routine %s failed", r.get("name"))

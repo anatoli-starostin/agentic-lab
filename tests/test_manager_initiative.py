@@ -1,6 +1,6 @@
 """A manager of the lab's own (a shared agent with its own Claude seat): `instructions` for
-it alone, `routines` (its own turns on a schedule), `dm_members` (it may write to members),
-and a seat without Slack whose requests its `approver` decides."""
+it alone, `loops` (it works on its own, around the clock), `dm_members` (it may write to
+members), and a seat without Slack whose requests its `approver` decides."""
 import asyncio
 from types import SimpleNamespace
 
@@ -12,8 +12,8 @@ from agentic_lab.manager.state import ManagerState
 
 from test_manager import EXAMPLE
 
-HOURLY = {"name": "look-around", "every_min": 60, "prompt": "Check the open PRs.",
-          "channel": "C-KEEP"}
+WORK = {"name": "tasks", "prompt": "Take the next item of your task list.",
+        "channel": "C-KEEP", "pause_min": 2, "idle_min": 15}
 
 
 def keeper_lab():
@@ -24,7 +24,7 @@ def keeper_lab():
                                       "instance": "keeper-vm", "idle_stop_min": 0}  # 24/7
     lab.data["agents"]["mgr-keeper"] = {
         "role": "manager", "human": "keeper-seat", "host": "keeper-vm", "access": "shared",
-        "instructions": "Keep order in the lab.", "routines": [HOURLY], "dm_members": 2}
+        "instructions": "Keep order in the lab.", "loops": [WORK], "dm_members": 2}
     return lab
 
 
@@ -36,14 +36,14 @@ def test_lab_yaml():
     lab = keeper_lab()
     assert errors(lab) == []        # a seat with a manager and no Slack: its approver's
     a = lab.data["agents"]["mgr-keeper"]
-    a["routines"] = [{**HOURLY, "every_min": 5}, {**HOURLY, "colour": 1}, {"name": "x"}]
+    a["loops"] = [{**WORK, "idle_min": 1}, {**WORK, "name": "b", "colour": 1}, {"name": "x"}]
     a["dm_members"] = 99
     got = " ".join(errors(lab))
-    assert "every_min must be at least 10" in got and "unknown key 'colour'" in got
+    assert "idle_min must be between pause_min" in got and "unknown key 'colour'" in got
     assert "needs prompt" in got and "dm_members" in got
     lab = keeper_lab()
-    lab.data["agents"]["worker-a"]["routines"] = [HOURLY]
-    assert "'routines' applies to managers only" in " ".join(errors(lab))
+    lab.data["agents"]["worker-a"]["loops"] = [WORK]
+    assert "'loops' applies to managers only" in " ".join(errors(lab))
     lab = keeper_lab()
     lab.data["humans"]["keeper-seat"]["approver"] = "nobody"
     assert "must be another human" in " ".join(errors(lab))
@@ -71,34 +71,47 @@ def test_its_instructions_are_in_its_prompt():
     assert RT.instructions({}) == ""
 
 
-def test_a_routine_runs_when_due_never_doubled_and_not_again_after_a_restart(tmp_path):
+def test_it_works_on_and_on_resting_longer_when_theres_nothing_to_do(tmp_path):
     clock = [1000.0]
-    started, release = [], asyncio.Event()
+    started, results, release = [], [], asyncio.Event()
 
     async def run(r):
         started.append(clock[0])
         await release.wait()
+        release.clear()
+        return results.pop(0)
+
+    async def step(minutes=0, free=False):
+        clock[0] += 60 * minutes
+        if free:
+            release.set()
+        await asyncio.sleep(0.05)
 
     async def go():
         stop = asyncio.Event()
-        sched = RT.Schedule(str(tmp_path / "routines.json"))
-        task = asyncio.create_task(RT.loop([HOURLY], run, sched, stop, clock=lambda: clock[0],
+        sched = RT.Schedule(str(tmp_path / "loops.json"))
+        task = asyncio.create_task(RT.loop([WORK], run, sched, stop, clock=lambda: clock[0],
                                            tick_s=0.01))
-        await asyncio.sleep(0.05)
-        clock[0] += 3600                # due again, but the first is still running
-        await asyncio.sleep(0.05)
+        results.extend([False, True, False])
+        await step()                    # at once on a fresh start
+        await step(30)                  # a long run: never a second one meanwhile
         assert started == [1000.0]
-        release.set()               # free again: the missed hour runs now, once
-        await asyncio.sleep(0.05)
-        assert started == [1000.0, 4600.0]
-        clock[0] += 3600
-        await asyncio.sleep(0.05)
+        await step(0, free=True)        # it ends (did some work): 2 min pause
+        await step(1)
+        assert len(started) == 1
+        await step(1)
+        assert started[-1] == 1000.0 + 32 * 60
+        await step(0, free=True)        # nothing to do (<idle>): 15 min rest
+        await step(14)
+        assert len(started) == 2
+        await step(1)
+        assert len(started) == 3
+        await step(0, free=True)
         stop.set()
         await task
     asyncio.run(go())
-    assert started == [1000.0, 4600.0, 8200.0]
-    again = RT.Schedule(str(tmp_path / "routines.json"))
-    assert again.due([HOURLY], clock[0] + 60) == []
+    again = RT.Schedule(str(tmp_path / "loops.json"))   # a restart doesn't run it early
+    assert again.due([WORK], clock[0]) == []
 
 
 def _keeper(tmp_path, lab=None):
@@ -127,17 +140,19 @@ def _keeper(tmp_path, lab=None):
     return m, posts, turns, reply
 
 
-def test_a_routine_turn_is_its_seats_in_a_fresh_session_posted_in_its_channel(tmp_path):
+def test_a_work_turn_is_its_seats_in_a_fresh_session_posted_in_its_channel(tmp_path):
     m, posts, turns, reply = _keeper(tmp_path)
-    asyncio.run(m.routine(HOURLY))
-    asyncio.run(m.routine(HOURLY))
+    assert asyncio.run(m.work(WORK)) is False
+    assert asyncio.run(m.work(WORK)) is False
     (k1, s1, who, prompt), (_, s2, _, _) = turns
-    assert k1 == "routine:look-around" and s1 is None and s2 is None
+    assert k1 == "loop:tasks" and s1 is None and s2 is None
     assert who == "keeper-seat" and "Nobody asked for this turn" in prompt
-    assert "Check the open PRs." in prompt
+    assert "Take the next item of your task list." in prompt
     assert posts[0] == ("C-KEEP", None, "Two PRs have no issue: #12, #14.")
     reply[0] = "<silent>"
-    asyncio.run(m.routine(HOURLY))
+    assert asyncio.run(m.work(WORK)) is False
+    reply[0] = "<idle>"
+    assert asyncio.run(m.work(WORK)) is True
     assert len(posts) == 2
 
 
@@ -147,7 +162,7 @@ def test_it_writes_to_members_a_few_times_a_day(tmp_path):
 
     def dm(member, text="Your PR #12 has no issue: which one is it for?"):
         return asyncio.run(m.dm_member(member, text, asked_by="keeper-seat",
-                                       from_conv="routine:look-around"))
+                                       from_conv="loop:tasks"))
     assert dm("alice") == "sent to alice in their DM"
     assert posts[-1] == ("D-" + alice, None, "Your PR #12 has no issue: which one is it for?")
     note, = m.state.conversations["D-" + alice].lab_notes

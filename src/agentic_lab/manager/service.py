@@ -456,19 +456,23 @@ class Manager:
                     "reports and more logging), or leave it.")
         return None
 
-    async def routine(self, r):
-        """One run of a routine (routines.py): a fresh session in a conversation of its
-        own, for its own seat, its reply posted in the routine's channel."""
-        key = f"routine:{r['name']}"
+    async def work(self, r):
+        """One run of its own work loop (routines.py): a fresh session in a conversation of
+        its own, for its own seat; what it says is posted in the loop's channel. True when
+        it found nothing to do."""
+        key = f"loop:{r['name']}"
         conv = self.state.conversations.get(key)
         if conv is None or conv.channel != r["channel"]:
             conv = self.state.conversations[key] = Conversation(key, r["channel"], None)
         conv.session_id = None          # fresh each run: its memory carries what matters
         self.state.save()
         seat = self.lab.agents[self.agent_id].get("human")
-        reply = await self._turn(conv, seat, False, RT.run_prompt(r))
-        if reply and reply.strip() != SILENT:
+        reply = (await self._turn(conv, seat, False, RT.run_prompt(r)) or "").strip()
+        if reply == RT.IDLE:
+            return True
+        if reply and reply != SILENT:
             await self.post(conv, reply)
+        return False
 
     def dm_allowed(self):
         """How many DMs a day it may send each member on its own (0: none)."""
@@ -613,10 +617,9 @@ async def serve(lab_path, agent_id, host=None, port=None):
     prober = asyncio.create_task(probe_loop(usage, seat, stop))
     mgr.dm_log = RT.DMLog(os.path.join(state_root, "dms.json"))
     scheduled = None
-    if a.get("routines"):           # its own turns on a schedule (routines.py)
+    if a.get("loops"):              # it works on its own, around the clock (routines.py)
         scheduled = asyncio.create_task(RT.loop(
-            a["routines"], mgr.routine, RT.Schedule(os.path.join(state_root, "routines.json")),
-            stop))
+            a["loops"], mgr.work, RT.Schedule(os.path.join(state_root, "loops.json")), stop))
     judging = None
     if broker is not None:          # its member's requests, by their permission bible (#133)
         from . import judge as J
