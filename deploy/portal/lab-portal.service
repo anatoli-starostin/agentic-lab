@@ -1,0 +1,42 @@
+# The lab's portal (portal/): pages and dashboards on the tailnet. Runs as its own Unix user
+# (lab-portal), never an agent, on 127.0.0.1 behind `tailscale serve` (HTTPS, and who's
+# viewing). Port from /etc/agentic-lab/portal.env:   LAB_PORT=8790
+
+[Unit]
+Description=Agentic Lab portal
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=lab-portal
+Group=lab-portal
+WorkingDirectory=/home/lab-portal/.local/state/agentic-lab
+EnvironmentFile=/etc/agentic-lab/portal.env
+ExecStart=/opt/agentic-lab/venv/bin/lab --lab /etc/agentic-lab/lab.yaml portal serve --port ${LAB_PORT}
+Restart=always
+RestartSec=5
+# It needs no privileges: a read-only system, its own folders only, no devices, no
+# capabilities, the usual system calls.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+# the cloud's metadata service (instance roles): never the portal's
+IPAddressDeny=169.254.169.254/32 fd00:ec2::254/128
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+BindReadOnlyPaths=/home/lab-portal/.config/agentic-lab
+BindPaths=/home/lab-portal/.local/state/agentic-lab
+
+[Install]
+WantedBy=multi-user.target

@@ -858,6 +858,31 @@ On a **shared worker**, a manager posts a member only files of that member's own
 each task's folder, `tasks/<task id>/` in the worker's working folder, where the agent is
 told to put what the member should see. Admins (or `visibility: team`) may fetch any file.
 
+
+### 9.1 The portal: the lab's pages and dashboards
+
+A landing page for the lab's own web pages (lab.yaml `portal:`, `portal/`), on a host of
+its own, tailnet only, behind `tailscale serve` (HTTPS, and who's viewing from their
+Tailscale login). Cards: its pages and lab.yaml's `links` (e.g. this web UI).
+
+- **Pages live in git**: a folder of a branch (`content: {repo, branch, path, github}`),
+  e.g. `portal/` on a protected `main`. Each page is a subfolder with an `index.html` and a
+  `page.yaml` (title, description, owner, visibility). The portal fetches the branch every
+  minute and serves exactly that commit, swapped in whole; links in it are left out. Pages
+  change by pull request, like everything else; GitHub holds history, review and backup,
+  so the portal's machine can be rebuilt at any time. If a fetch fails, the last commit is
+  still served and the landing page says why.
+- **A dashboard is client code**: a page whose JavaScript fetches live data. No code of
+  anyone's runs on the portal, and there is no backend per dashboard. Data that changes
+  (a run's metrics, a sweep's state) lives in a bucket or in W&B, never in git.
+- **The gateway holds the keys**: `/gw/<source>/<path>` forwards a page's request to a
+  source in lab.yaml, adding the source's key (`lab secret request service:portal-<source>
+  api-key`, or `s3-key`), for lab members only, and only reads: `wandb` (GET, or a GraphQL
+  query, never a mutation), `s3` (objects and listings under the source's `prefix` only,
+  signed with Signature V4), `bearer`, `none`. A key is never in a page.
+- `visibility: owner` keeps a page out of other members' lists and pages; inside a page's
+  scripts it isn't a hard boundary (all pages share one address).
+
 ## 10. Agent runtime
 
 **Every agent runs on the Claude Agent SDK as a systemd service** (`lab-worker@<id>`,
@@ -1075,6 +1100,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-12-13 | **Bibles after a trial** (#133): the judge sees all the member's messages of the past day and the lab's facts (their machines, held shared VMs) and judges the clause, not the work; **auto mode** (decided by the bible alone, nobody waits; `auto` clauses); the lab's **default bible** in lab.yaml. |
 | 2026-12-19 | **A manager of the lab's own**: a seat without Slack decided by its `approver`, `instructions` for one manager, `loops` (it works on its own, around the clock, once its controller starts it) and `dm_members` (it may write to members, a few a day each). |
 | 2026-12-19 | **Managers' git workspaces**: one clone per repository, a worktree per branch held by one conversation at a time, removed by code when its pull request is done and never with unpushed work, capped. |
+| 2026-12-19 | **The portal**: the lab's pages live in git (a folder of a protected branch, changed by pull request) and are served from it; dashboards are client code; their live data lives in a bucket or W&B, read through a read-only gateway that holds the keys. |
 
 ## 14. Open questions
 
