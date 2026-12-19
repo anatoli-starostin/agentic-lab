@@ -98,7 +98,7 @@ async def serve(lab_path, host, port):
         log.warning("no Slack tokens: nobody can be asked, every request will time out")
 
     server = uvicorn.Server(uvicorn.Config(app(broker, tokens), host=host, port=port,
-                                           log_level="info"))
+                                           log_level="info", access_log=False))
     # uvicorn handles SIGTERM/SIGINT (a graceful shutdown); when it returns, the rest stops
     stop = asyncio.Event()
 

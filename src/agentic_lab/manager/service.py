@@ -669,7 +669,7 @@ async def serve(lab_path, agent_id, host=None, port=None):
                        check=(lambda: probe_now(usage, seat)) if seat else None,
                        github=lambda: GH.problems(lab, agent_id), activity=mgr.activity,
                        now=mgr.now, pool=mgr.pool, ready=mgr.machine_ready, model=choice),
-            host=host, port=port, log_level="warning"))
+            host=host, port=port, log_level="warning", access_log=False))
         status_server.install_signal_handlers = lambda: None   # this process handles signals
         asyncio.create_task(status_server.serve())
     prober = asyncio.create_task(probe_loop(usage, seat, stop))
