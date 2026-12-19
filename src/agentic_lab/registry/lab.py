@@ -69,7 +69,9 @@ _TOP = {"lab": (str, True), "tailnet": (str, False), "trust_tailnet": (bool, Fal
         # the Claude models members may choose for their agents from Slack (#135)
         "models": (list, False),
         # the permission bible of a member who hasn't approved one of their own (#133)
-        "default_bible": (str, False)}
+        "default_bible": (str, False),
+        # the lab's portal: pages and dashboards on the tailnet (portal/)
+        "portal": (dict, False)}
 _HUMAN = {"name": (str, False), "slack_user": (str, False), "channels": (list, False),
           "admin": (bool, False),           # may see every agent's log in the web UI
           # how the web UI recognises them (tailscale whois): their own agents' logs
@@ -409,6 +411,10 @@ def check(lab: Lab, today: dt.date | None = None):
     if "agent_notes" in lab.data:
         from .. import agent_notes as AN
         for where, msg in AN.check_config(lab.data["agent_notes"]):
+            E(where, msg)
+    if "portal" in lab.data:
+        from ..portal.config import check as check_portal
+        for where, msg in check_portal(lab.data["portal"], lab.hosts):
             E(where, msg)
     if "default_bible" in lab.data:
         from ..policy import bible as BB

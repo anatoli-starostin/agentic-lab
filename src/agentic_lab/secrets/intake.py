@@ -28,7 +28,8 @@ import threading
 import time
 from dataclasses import dataclass
 
-NAMES = ("claude-token", "slack-app", "nebius-sa", "github-token", "github-app", "aws-key")
+NAMES = ("claude-token", "slack-app", "nebius-sa", "github-token", "github-app", "aws-key",
+         "api-key")
 # what each secret is made of, for the web form: (field, label, required prefix)
 FIELDS = {
     "claude-token": [("value", "Claude token (sk-ant-…)", "sk-ant-")],
@@ -37,6 +38,8 @@ FIELDS = {
     # a Nebius service account's key, for VM power (the secretary's only)
     # a GitHub bot account's token (owner service:github-<login>): fine-grained or classic
     "github-token": [("value", "GitHub token (github_pat_… or ghp_…)", "")],
+    # a key of one of the portal's sources (owner service:portal-<source>), e.g. W&B
+    "api-key": [("value", "API key", "")],
     # a GitHub App's private key (the .pem GitHub downloads), owner service:github-<slug>
     "github-app": [("private_key", "The app's private key (the .pem file's contents)",
                     "-----BEGIN")],

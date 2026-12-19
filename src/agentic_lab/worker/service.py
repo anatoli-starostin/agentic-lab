@@ -26,6 +26,7 @@ from .runner import KEEP_FREE_GB, NoChannelApprover, SdkRunner
 from .runs import RunStore
 from ..policy.sandbox import cache_env
 from .server import Access, Caller, build_mcp, http_app, run_tasks
+from ..portal.client import PortalClient
 from ..eventlog import EventLog
 from ..live import Live
 from .usage import UsageLog, probe_loop, probe_now
@@ -125,7 +126,8 @@ async def serve(lab_path, agent_id, host, port, model=None, names=()):
                        model=choice, env=env, usage=usage, events=events,
                        prompt_extra=lambda: (GH.instructions(lab, agent_id)
                                              + AN.instructions(lab, member_keys)), runs=runs,
-                       keep_free_gb=a.get("keep_free_gb", KEEP_FREE_GB), live=Live())
+                       keep_free_gb=a.get("keep_free_gb", KEEP_FREE_GB), live=Live(),
+                       portal=PortalClient.from_config())
 
     async def guardrails():
         active = await approver.active_grants()

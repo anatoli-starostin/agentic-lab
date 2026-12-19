@@ -155,6 +155,7 @@ def host_plan(lab, host, tokens, intake=intake_secret, member_env=intake_member_
             return
         files[f"/home/{user}/.config/agentic-lab/{fname}"] = (user, "600", content)
 
+    portal = lab.data.get("portal") or None
     here = {aid: a for aid, a in lab.agents.items() if (a or {}).get("host") == host}
     managers = {aid: a for aid, a in lab.agents.items() if (a or {}).get("role") == "manager"}
     for aid, a in here.items():
@@ -199,6 +200,10 @@ def host_plan(lab, host, tokens, intake=intake_secret, member_env=intake_member_
             _, port = lab.address(aid)
             envs[f"/etc/agentic-lab/manager-{aid}.env"] = f"LAB_BIND=@TAILNET_IP@\nLAB_PORT={port}\n"
             units.append(("lab-manager@.service", f"lab-manager@{aid}"))
+        if portal and role in ("worker", "manager"):     # publishing on the portal
+            files[f"/home/{user}/.config/agentic-lab/portal.yaml"] = (user, "600", yaml.safe_dump(
+                {"url": f"https://{host_name(lab, portal['host'])}",
+                 "token": tokens.get(f"portal:{aid}")}))
         for bot in lab.github_names(aid):    # its GitHub identities' secrets (service only)
             kind, ext = (("github-app", "pem") if lab.github_is_app(bot)
                          else ("github-token", "token"))
@@ -257,9 +262,30 @@ def host_plan(lab, host, tokens, intake=intake_secret, member_env=intake_member_
                   ("lab-secretary.service", "lab-secretary")]
         if "lab-secretary" not in users:
             users.append("lab-secretary")
+    portal_port = None
+    if portal and portal.get("host") == host:     # the portal (portal/): behind tailscale serve
+        from .portal.config import port_of
+        portal_port = port_of(lab)
+        users.append("lab-portal")
+        files["/home/lab-portal/.config/agentic-lab/agent-tokens.yaml"] = ("lab-portal", "600",
+            yaml.safe_dump({aid: tokens.get(f"portal:{aid}") for aid, a in lab.agents.items()
+                            if (a or {}).get("role") in ("worker", "manager")}))
+        keys = {}
+        for src in (portal.get("sources") or {}):
+            key = intake(f"service:portal-{src}", "api-key")
+            if key is None:             # optional: the gateway answers 'no key' for it
+                later.append(f"the portal's {src} key (lab secret request "
+                             f"service:portal-{src} api-key)")
+            else:
+                keys[src] = key.strip()
+        files["/home/lab-portal/.config/agentic-lab/sources.yaml"] = (
+            "lab-portal", "600", yaml.safe_dump(keys))
+        envs["/etc/agentic-lab/portal.env"] = f"LAB_PORT={portal_port}\n"
+        units.append(("lab-portal.service", "lab-portal"))
     unit_user = {u: (f"lab-{u.split('@', 1)[1]}" if "@" in u else
                      {"lab-broker": "lab-broker", "lab-intake.path": "lab-secretary",
-                      "lab-secretary": "lab-secretary"}.get(u)) for _, u in units}
+                      "lab-secretary": "lab-secretary", "lab-portal": "lab-portal"}.get(u))
+                 for _, u in units}
     held = sorted(u for u, owner in unit_user.items() if owner in waiting)
     # who may read its agents' working folders (#43): {agent user: its working folder}
     readable = {lab.unix_user(aid): os.path.normpath(
@@ -274,7 +300,7 @@ def host_plan(lab, host, tokens, intake=intake_secret, member_env=intake_member_
             "envs": envs, "missing": missing, "later": later,
             "secretary_host": host == sec_host,
             "nebius_cli": locals().get("nebius_cli"), "aws_sdk": locals().get("aws_sdk"),
-            "held": held,
+            "held": held, "portal_port": portal_port,
             "ssh_user": (lab.hosts.get(host) or {}).get("ssh_user")}
 
 
@@ -366,8 +392,12 @@ def script(plan):
     if plan.get("secretary_host"):      # the hardened services see only these (#63)
         for u in ("lab-secretary", "lab-broker"):
             lines.append(f"runuser -u {u} -- mkdir -p -m 700 /home/{u}/.local/state/agentic-lab")
+    if plan.get("portal_port"):
+        lines.append("runuser -u lab-portal -- mkdir -p -m 700 "
+                     "/home/lab-portal/.local/state/agentic-lab")
     for unit_file, _ in plan["units"]:
-        sub = "worker" if "worker" in unit_file else "manager" if "manager" in unit_file else "secretary"
+        sub = ("worker" if "worker" in unit_file else "manager" if "manager" in unit_file
+               else "portal" if "portal" in unit_file else "secretary")
         for f in [unit_file] + ([unit_file[:-5] + ".service"] if unit_file.endswith(".path")
                                 else []):
             lines.append(f"install -m 644 /opt/agentic-lab/src/deploy/{sub}/{f} /etc/systemd/system/")
@@ -388,6 +418,11 @@ def script(plan):
         if unit.endswith(".path"):      # its service starts on demand, never at boot
             svc = unit[:-5] + ".service"
             lines.append(f"systemctl disable {svc} >/dev/null 2>&1; systemctl try-restart {svc}")
+    if plan.get("portal_port"):         # HTTPS on the tailnet, and who's viewing (#portal)
+        lines.append('say "portal: tailscale serve"')
+        lines.append(f"tailscale serve --bg --https=443 http://127.0.0.1:{plan['portal_port']} "
+                     ">/dev/null || echo '  !! tailscale serve failed: HTTPS certificates "
+                     "on in the tailnet? (the portal itself runs)'")
     lines.append('sleep 3; say "status"')
     for _, unit in plan["units"]:
         note = " (waiting for its secrets)" if unit in held else ""

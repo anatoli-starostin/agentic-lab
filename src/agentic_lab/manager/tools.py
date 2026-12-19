@@ -20,7 +20,8 @@ TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_re
               "post_file",
               "post_worker_file", "send_file_to_worker",
               "read_channel", "shared_vms", "power", "model", "auto_mode", "read_bible",
-              "propose_bible", "dm_member", "work_loop", "workspace")
+              "propose_bible", "dm_member", "work_loop", "workspace",
+              "publish_page", "update_page_data", "remove_page")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
 log = logging.getLogger("agentic_lab.manager")
@@ -670,4 +671,15 @@ def build(ctx):
         send_file_to_worker, read_channel, shared_vms, power, model, auto_mode, read_bible,
         propose_bible] + ([dm_member] if getattr(ctx, "dm_member", None) else [])
         + ([work_loop] if getattr(ctx, "work_loop", None) else [])
-        + ([workspace] if getattr(ctx, "workspaces", None) else []))
+        + ([workspace] if getattr(ctx, "workspaces", None) else [])
+        + _portal_tools(ctx))
+
+
+def _portal_tools(ctx):
+    """The portal's tools (portal/client.py), for the member this turn is for."""
+    client = getattr(ctx, "portal", None)
+    if client is None or getattr(ctx, "guest", False):
+        return []
+    from ..portal.client import tools as portal_tools
+    return portal_tools(client, ctx.workdir, lambda: ctx.requester, tool,
+                        lambda text, error: _err(text) if error else _text(text))

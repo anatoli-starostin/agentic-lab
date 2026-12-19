@@ -225,6 +225,16 @@ def cmd_intake_serve(args):
     return 0
 
 
+def cmd_portal_serve(args):
+    import logging
+
+    from .portal.service import serve
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    quiet_http()
+    serve(args.lab, args.host, args.port)
+    return 0
+
+
 def cmd_broker_serve(args):
     import asyncio
     import logging
@@ -829,6 +839,14 @@ def main(argv=None):
     iserve.add_argument("--client", default="/opt/agentic-lab/client/lab-member.py",
                         help="the member client file to serve")
     iserve.set_defaults(fn=cmd_intake_serve)
+
+    po = sub.add_parser("portal", help="the lab's portal (pages and dashboards)")
+    posub = po.add_subparsers(dest="pcmd", required=True)
+    pserve = posub.add_parser("serve", help="run the portal (as lab-portal)")
+    pserve.add_argument("--host", default="127.0.0.1",
+                        help="127.0.0.1: tailscale serve is in front of it")
+    pserve.add_argument("--port", type=int, default=8790)
+    pserve.set_defaults(fn=cmd_portal_serve)
 
     bk = sub.add_parser("broker", help="the approval broker")
     bsub = bk.add_subparsers(dest="bcmd", required=True)

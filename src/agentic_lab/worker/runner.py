@@ -42,7 +42,9 @@ CANCEL_POLL_S = 2.0
 MAX_SESSION_RESTARTS = 8        # grants applied within one task
 
 LAB_TOOLS = ("mcp__lab__report_progress", "mcp__lab__finish_task", "mcp__lab__run_status",
-             "mcp__lab__stop_run", "mcp__lab__wait_for_runs")
+             "mcp__lab__stop_run", "mcp__lab__wait_for_runs",
+             # the lab's portal (portal/client.py): pages and dashboards
+             "mcp__lab__publish_page", "mcp__lab__update_page_data", "mcp__lab__remove_page")
 # a human approves each one, whatever grants say: a run outlives the session and its
 # network isn't limited
 ALWAYS_ASK = ("mcp__lab__start_run",)
@@ -247,7 +249,7 @@ class SdkRunner:
     def __init__(self, agent_id, workdir, settings_for: Callable[[list], dict],
                  approver: Approver = None, model=None, env=None, cli_path=None, usage=None,
                  events=None, prompt_extra="", runs=None, keep_free_gb=KEEP_FREE_GB,
-                 live=None):
+                 live=None, portal=None):
         """`settings_for(grants)` returns the agent's settings given its active Grants;
         `prompt_extra` is added to its system prompt (e.g. its GitHub identity); `runs`: the
         worker's RunStore (long runs; None: no run tools)."""
@@ -264,6 +266,7 @@ class SdkRunner:
         self.prompt_extra = prompt_extra
         self.runs = runs
         self.keep_free_gb = keep_free_gb
+        self.portal = portal        # a PortalClient: its tasks publish pages (or None)
 
     def _log(self, kind, text="", **meta):
         if self.events is not None:
@@ -297,6 +300,9 @@ class SdkRunner:
         tools = [report_progress, finish_task]
         if self.runs is not None:
             tools += self._run_tools(task, store, outcome, fs)
+        if self.portal is not None:     # pages for the member the task is for
+            from ..portal.client import tools as portal_tools
+            tools += portal_tools(self.portal, self.workdir, lambda: task.requester, tool, _text)
         return create_sdk_mcp_server("lab", tools=tools)
 
     def _run_tools(self, task, store, outcome, fs=None):
