@@ -232,11 +232,13 @@ def _flat_io(got):
 
     async def recent(channel, ts):
         return ["DeepKeep: What does order mean to you?"]
-    io.on_message, io.channel_recent = on_message, recent
+    async def history(channel, thread_ts, ts):
+        return ["[alice]: the thread so far"]
+    io.on_message, io.channel_recent, io._history = on_message, recent, history
     return io
 
 
-def test_a_flat_channel_is_one_conversation_answered_at_the_top():
+def test_a_flat_channel_top_level_and_every_thread_answered_where_they_are():
     got = []
     io = _flat_io(got)
 
@@ -252,10 +254,22 @@ def test_a_flat_channel_is_one_conversation_answered_at_the_top():
     ev(text="<@U-BOT> what do you think?")          # the same mention as a message: once
     assert len(got) == 2
     ev(channel="C-OTHER")                           # another channel's top level: not its
-    ev(thread_ts="4.0")                             # a thread it isn't in: as anywhere
+    ev(channel="C-OTHER", thread_ts="4.0")          # nor another channel's threads
     assert len(got) == 2
+    ev(thread_ts="4.0")                             # a thread here, unasked: it follows it
+    m = got[-1]
+    assert (m.thread_ts, m.mentioned) == ("4.0", False)    # answered in the thread
+    assert m.history == ["[alice]: the thread so far"]
+    assert m.channel_recent == ["DeepKeep: What does order mean to you?"]  # the top level
+    ev(thread_ts="4.0", ts="6.0")                   # the same thread again: no re-reading
+    assert got[-1].history == [] and got[-1].channel_recent == []
+    ev(type="app_mention", thread_ts="4.0", ts="7.0", text="<@U-BOT> and you?")
+    assert (got[-1].thread_ts, got[-1].mentioned) == ("4.0", True)
+    ev(thread_ts="4.0", ts="7.0", text="<@U-BOT> and you?")     # once
+    assert len(got) == 5
     ev(type="app_mention", channel="C-OTHER", text="<@U-BOT> hi")
     assert got[-1].thread_ts == "5.0"               # elsewhere: answered in a thread
+    assert len(got) == 6
     from agentic_lab.manager.state import ManagerState
     import tempfile
     st = ManagerState(tempfile.mkdtemp())

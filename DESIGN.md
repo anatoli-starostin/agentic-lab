@@ -305,10 +305,12 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
     disk.
   - **`dm_members: N`**: it may write to any member in a DM (`dm_member`), at most N a day
     each; their DM conversation is told what it wrote, so a reply is understood.
-  - **`flat_channels`**: channels whose top level is one conversation with it, like a DM:
-    it sees every top-level message (with the channel's latest ones, its own included),
-    answers at the top level, and joins in unasked when it has something useful to say
-    (else `<silent>`). Threads there work as anywhere; other channels are unchanged.
+  - **`flat_channels`**: channels it follows whole, top level and every thread, joining in
+    unasked when it has something useful to say (else `<silent>`). The top level is one
+    conversation, like a DM, answered at the top level (with the channel's latest
+    messages, its own included); a thread is a conversation of its own, answered in the
+    thread (the first time, with the thread so far and the top level before it). It never
+    starts a thread itself. Other channels are unchanged.
   - **a narrower token**: `github.accounts.<name>.login` names the bot account when the
     entry's name isn't it, so the same bot can have a second token (e.g. a fine-grained one
     limited to the repositories this manager may touch) without sharing another agent's.

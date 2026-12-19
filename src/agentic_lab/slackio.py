@@ -12,11 +12,12 @@ Shared by managers and the secretary. Scope:
     too), never another channel.
   - In a thread it's involved in, it sees every message and decides for itself whether to
     answer (it may answer `<silent>`): judgment stays in the model, not in filters.
-  - A "flat" channel (lab.yaml `flat_channels` on a manager): its top level is one
-    conversation, like a DM. The agent sees every top-level message (with the channel's
-    latest messages, its own included, for context), answers at the top level, and
-    decides for itself whether to join in when it isn't mentioned. Threads there work as
-    anywhere else.
+  - A "flat" channel (lab.yaml `flat_channels` on a manager): the agent follows all of it,
+    top level and every thread, and decides for itself whether to join in when it isn't
+    mentioned. The top level is one conversation, like a DM, answered at the top level
+    (with the channel's latest messages, its own included, for context); a thread is a
+    conversation of its own, answered in the thread (the first time, with the thread so
+    far and the top level before it). It never starts a thread itself.
   - Every message is checked against lab.yaml: the sender must be a lab member who may use
     this agent (a dedicated agent serves only its own member).
   - Attachments are downloaded into the agent's working folder; the agent is told where.
@@ -420,7 +421,8 @@ class SlackIO:
             thread_ts, mentioned = ev.get("thread_ts") or ts, True
         elif etype == "message" and ev.get("thread_ts"):
             thread_ts = ev["thread_ts"]
-            if mentioned_here or f"{channel}/{thread_ts}" not in self.engaged:
+            if mentioned_here or (f"{channel}/{thread_ts}" not in self.engaged
+                                  and channel not in self.flat):   # a flat one: every thread
                 return                  # mentions arrive as app_mention; other threads aren't ours
             mentioned = False
         elif etype == "message" and channel in self.flat:
@@ -450,6 +452,8 @@ class SlackIO:
             self.engaged.add(key)
             if thread_ts != ts:         # mentioned partway through a thread: read it first
                 history = await self._history(channel, thread_ts, ts)
+                if channel in self.flat:    # ...and what the top level said before it
+                    recent = await self.channel_recent(channel, thread_ts)
             else:                       # a new thread: what the channel was just saying
                 recent = await self.channel_recent(channel, ts)
         files = await self._download(ev.get("files") or [], key) if ev.get("files") else []
