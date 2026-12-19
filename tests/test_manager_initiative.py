@@ -1,0 +1,163 @@
+"""A manager of the lab's own (a shared agent with its own Claude seat): `instructions` for
+it alone, `routines` (its own turns on a schedule), `dm_members` (it may write to members),
+and a seat without Slack whose requests its `approver` decides."""
+import asyncio
+from types import SimpleNamespace
+
+from agentic_lab import registry
+from agentic_lab.broker import core as C
+from agentic_lab.broker.service import humans_from_lab
+from agentic_lab.manager import routines as RT
+from agentic_lab.manager.state import ManagerState
+
+from test_manager import EXAMPLE
+
+HOURLY = {"name": "look-around", "every_min": 60, "prompt": "Check the open PRs.",
+          "channel": "C-KEEP"}
+
+
+def keeper_lab():
+    lab = registry.load(EXAMPLE)
+    lab.data["humans"]["keeper-seat"] = {"name": "Keeper's seat", "approver": "alice",
+                                         "permission_bible": True, "auto_mode": True}
+    lab.data["hosts"]["keeper-vm"] = {"kind": "cloud", "provider": "nebius",
+                                      "instance": "keeper-vm", "idle_stop_min": 0}  # 24/7
+    lab.data["agents"]["mgr-keeper"] = {
+        "role": "manager", "human": "keeper-seat", "host": "keeper-vm", "access": "shared",
+        "instructions": "Keep order in the lab.", "routines": [HOURLY], "dm_members": 2}
+    return lab
+
+
+def errors(lab):
+    return [str(i) for i in registry.check(lab) if i.level == "error"]
+
+
+def test_lab_yaml():
+    lab = keeper_lab()
+    assert errors(lab) == []        # a seat with a manager and no Slack: its approver's
+    a = lab.data["agents"]["mgr-keeper"]
+    a["routines"] = [{**HOURLY, "every_min": 5}, {**HOURLY, "colour": 1}, {"name": "x"}]
+    a["dm_members"] = 99
+    got = " ".join(errors(lab))
+    assert "every_min must be at least 10" in got and "unknown key 'colour'" in got
+    assert "needs prompt" in got and "dm_members" in got
+    lab = keeper_lab()
+    lab.data["agents"]["worker-a"]["routines"] = [HOURLY]
+    assert "'routines' applies to managers only" in " ".join(errors(lab))
+    lab = keeper_lab()
+    lab.data["humans"]["keeper-seat"]["approver"] = "nobody"
+    assert "must be another human" in " ".join(errors(lab))
+    lab = keeper_lab()
+    del lab.data["humans"]["keeper-seat"]["approver"]
+    assert "no slack_user" in " ".join(errors(lab))
+
+
+def test_the_seats_requests_go_to_its_approver(tmp_path):
+    lab = keeper_lab()
+    humans = humans_from_lab(lab)
+    assert humans["keeper-seat"]["slack_user"] == humans["alice"]["slack_user"]
+    assert humans["keeper-seat"]["approver"] == "alice"
+    b = C.Broker(tmp_path, humans, lab.agents)
+    r = b.propose_bible("mgr-keeper", "keeper-seat", "1. ALLOW (task): network access to "
+                        "api.github.com.")
+    assert r.human == "keeper-seat"
+    d = b.decide(r.id, "once", humans["alice"]["slack_user"]).decision
+    assert d["by"] == "keeper-seat" and d["approver"] == "alice"
+    assert b.bible("mgr-keeper", "keeper-seat")["version"] == 1
+
+
+def test_its_instructions_are_in_its_prompt():
+    assert "Keep order in the lab." in RT.instructions({"instructions": "Keep order in the lab."})
+    assert RT.instructions({}) == ""
+
+
+def test_a_routine_runs_when_due_never_doubled_and_not_again_after_a_restart(tmp_path):
+    clock = [1000.0]
+    started, release = [], asyncio.Event()
+
+    async def run(r):
+        started.append(clock[0])
+        await release.wait()
+
+    async def go():
+        stop = asyncio.Event()
+        sched = RT.Schedule(str(tmp_path / "routines.json"))
+        task = asyncio.create_task(RT.loop([HOURLY], run, sched, stop, clock=lambda: clock[0],
+                                           tick_s=0.01))
+        await asyncio.sleep(0.05)
+        clock[0] += 3600                # due again, but the first is still running
+        await asyncio.sleep(0.05)
+        assert started == [1000.0]
+        release.set()               # free again: the missed hour runs now, once
+        await asyncio.sleep(0.05)
+        assert started == [1000.0, 4600.0]
+        clock[0] += 3600
+        await asyncio.sleep(0.05)
+        stop.set()
+        await task
+    asyncio.run(go())
+    assert started == [1000.0, 4600.0, 8200.0]
+    again = RT.Schedule(str(tmp_path / "routines.json"))
+    assert again.due([HOURLY], clock[0] + 60) == []
+
+
+def _keeper(tmp_path, lab=None):
+    from agentic_lab.manager.service import Manager
+    m = Manager.__new__(Manager)
+    m.lab, m.agent_id = lab or keeper_lab(), "mgr-keeper"
+    m.state = ManagerState(str(tmp_path))
+    m._locks, m._told_busy, m._caught_up = {}, set(), set()
+    m.memory, m.workdir, m.broker, m.workers = None, str(tmp_path), None, None
+    m.dm_log = RT.DMLog(str(tmp_path / "dms.json"))
+    posts, turns = [], []
+
+    class Slack:
+        async def post(self, channel, thread_ts, text, blocks=None):
+            posts.append((channel, thread_ts, text))
+
+        async def open_dm(self, user):
+            return "D-" + user
+
+    async def turn(ctx, prompt):
+        turns.append((ctx.conv.key, ctx.conv.session_id, ctx.requester, prompt))
+        ctx.conv.session_id = "s-new"
+        return reply[0]
+    reply = ["Two PRs have no issue: #12, #14."]
+    m.slack, m.brain = Slack(), SimpleNamespace(turn=turn, events=None)
+    return m, posts, turns, reply
+
+
+def test_a_routine_turn_is_its_seats_in_a_fresh_session_posted_in_its_channel(tmp_path):
+    m, posts, turns, reply = _keeper(tmp_path)
+    asyncio.run(m.routine(HOURLY))
+    asyncio.run(m.routine(HOURLY))
+    (k1, s1, who, prompt), (_, s2, _, _) = turns
+    assert k1 == "routine:look-around" and s1 is None and s2 is None
+    assert who == "keeper-seat" and "Nobody asked for this turn" in prompt
+    assert "Check the open PRs." in prompt
+    assert posts[0] == ("C-KEEP", None, "Two PRs have no issue: #12, #14.")
+    reply[0] = "<silent>"
+    asyncio.run(m.routine(HOURLY))
+    assert len(posts) == 2
+
+
+def test_it_writes_to_members_a_few_times_a_day(tmp_path):
+    m, posts, _, _ = _keeper(tmp_path)
+    alice = m.lab.humans["alice"]["slack_user"]
+
+    def dm(member, text="Your PR #12 has no issue: which one is it for?"):
+        return asyncio.run(m.dm_member(member, text, asked_by="keeper-seat",
+                                       from_conv="routine:look-around"))
+    assert dm("alice") == "sent to alice in their DM"
+    assert posts[-1] == ("D-" + alice, None, "Your PR #12 has no issue: which one is it for?")
+    note, = m.state.conversations["D-" + alice].lab_notes
+    assert "you wrote to alice here on your own" in note and "PR #12" in note
+    assert dm("alice").startswith("sent")
+    assert "already wrote to alice 2 time(s) today" in dm("alice")
+    assert dm("keeper-seat").startswith("refused") and dm("zed").startswith("refused")
+    assert dm("alice", "x" * 5000).startswith("refused")
+    lab = keeper_lab()
+    del lab.data["agents"]["mgr-keeper"]["dm_members"]
+    m2, *_ = _keeper(tmp_path / "off", lab)
+    assert m2._ctx(m2.state.conversation("C1", None), "alice", False).dm_member is None
+    assert "may not DM" in asyncio.run(m2.dm_member("alice", "hi", "alice", "C1"))

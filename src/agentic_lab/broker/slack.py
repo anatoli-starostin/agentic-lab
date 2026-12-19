@@ -312,10 +312,18 @@ class SlackChannel:
         try:
             im = await self.web.conversations_open(users=user)
             channel = im["channel"]["id"]
-            text = (f"{req.agent} proposes a new version of your permission bible"
+            seat = self.broker.humans.get(req.human, {}).get("approver")
+            whose = f"{req.human}'s" if seat else "your"
+            text = (f"{req.agent} proposes a new version of {whose} permission bible"
                     if req.tool == BIBLE_TOOL else
                     f"{req.agent} asks for approval: {req.detail[:200]}")
-            r = await self.web.chat_postMessage(channel=channel, blocks=request_blocks(req),
+            blocks = request_blocks(req)
+            if seat:
+                text = f"For {req.human} (you approve for this seat): " + text
+                blocks = [_plain(f"For {req.human}: a Claude seat without Slack, whose "
+                                 "requests you approve (lab.yaml: approver). \"Your\" below "
+                                 "means this seat's.")] + blocks
+            r = await self.web.chat_postMessage(channel=channel, blocks=blocks,
                                                 text=_escape(text))
             self.broker.set_channel_ref(req.id, {"channel": channel, "ts": r["ts"]})
         except Exception:

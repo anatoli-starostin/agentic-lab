@@ -34,6 +34,7 @@ from ..worker.service import _read_secret
 from ..worker.usage import UsageLog, probe_loop, probe_now
 from .brain import TURN_BUDGET_S, Brain, guest_notice
 from . import followup as F
+from . import routines as RT
 from .followup import CANCEL_AFTER_S, checkin_prompt, finished_prompt, follow, ready_prompt
 from .memory import Memory
 from .state import Conversation, ManagerState
@@ -285,6 +286,7 @@ class Manager:
                                shared_vms=self.shared_vms,
                                cancel_guard=lambda task_id: self.cancel_guard(conv, task_id),
                                secretary=getattr(self, "secretary", None),
+                               dm_member=(self.dm_member if self.dm_allowed() else None),
                                guest=self.is_guest(requester),
                                owner_name=(self.lab.humans.get(owner) or {}).get("name") or owner,
                                guest_name=(self.lab.humans.get(requester) or {}).get("name")
@@ -454,6 +456,56 @@ class Manager:
                     "reports and more logging), or leave it.")
         return None
 
+    async def routine(self, r):
+        """One run of a routine (routines.py): a fresh session in a conversation of its
+        own, for its own seat, its reply posted in the routine's channel."""
+        key = f"routine:{r['name']}"
+        conv = self.state.conversations.get(key)
+        if conv is None or conv.channel != r["channel"]:
+            conv = self.state.conversations[key] = Conversation(key, r["channel"], None)
+        conv.session_id = None          # fresh each run: its memory carries what matters
+        self.state.save()
+        seat = self.lab.agents[self.agent_id].get("human")
+        reply = await self._turn(conv, seat, False, RT.run_prompt(r))
+        if reply and reply.strip() != SILENT:
+            await self.post(conv, reply)
+
+    def dm_allowed(self):
+        """How many DMs a day it may send each member on its own (0: none)."""
+        return int((self.lab.agents.get(self.agent_id) or {}).get("dm_members") or 0)
+
+    async def dm_member(self, member, text, asked_by, from_conv):
+        """Write to `member` in a DM on its own (lab.yaml dm_members a day each). Their
+        DM conversation is told what it wrote, so a reply is understood. Returns what
+        happened, in words."""
+        allowed = self.dm_allowed()
+        h = self.lab.humans.get(member) or {}
+        if not allowed:
+            return "refused: this manager may not DM members on its own (lab.yaml dm_members)"
+        if not h.get("slack_user") or member == self.lab.agents[self.agent_id].get("human"):
+            return f"refused: {member!r} isn't a lab member with Slack"
+        text = (text or "").strip()
+        if not text or len(text) > RT.MAX_DM:
+            return f"refused: the message must be 1 to {RT.MAX_DM} characters"
+        day = _now()[:10]
+        log_ = getattr(self, "dm_log", None)
+        if log_ is not None and log_.count(member, day) >= allowed:
+            return (f"refused: you already wrote to {member} {allowed} time(s) today (the "
+                    "lab's limit). Put it in your next message to them, or wait for tomorrow.")
+        channel = await self.slack.open_dm(h["slack_user"])
+        await self.slack.post(channel, None, text)
+        if log_ is not None:
+            log_.add(member, day)
+        conv = self.state.conversation(channel, None)
+        conv.lab_notes = (conv.lab_notes + [
+            f"[lab] {_now()[11:16]} UTC: you wrote to {member} here on your own (dm_member, "
+            f"from {from_conv}, asked by {asked_by}): {text[:1200]}"])[-LAB_NOTES_MAX:]
+        self.state.save()
+        events = getattr(self.brain, "events", None)
+        if events is not None:
+            events.add("dm", text[:500], member=member, asked_by=asked_by)
+        return f"sent to {member} in their DM"
+
     async def finished(self, conv, task, view):
         """The wrap-up of a finished task (posted by the follow-up, which retries a failed
         post without a new turn)."""
@@ -517,7 +569,8 @@ async def serve(lab_path, agent_id, host=None, port=None):
     brain = Brain(lab.display_name(agent_id), lab.name, workdir, settings_for,
                   approver=approver, model=choice, env=env, usage=usage, events=events,
                   prompt_extra=lambda: (GH.instructions(lab, agent_id)
-                                        + AN.instructions(lab, member_keys)),
+                                        + AN.instructions(lab, member_keys)
+                                        + RT.instructions(a)),
                   turn_budget_s=60 * a.get("turn_budget_min", TURN_BUDGET_S // 60),
                   live=Live())
     members = {(h or {}).get("slack_user"): hid for hid, h in lab.humans.items()
@@ -558,6 +611,12 @@ async def serve(lab_path, agent_id, host=None, port=None):
         status_server.install_signal_handlers = lambda: None   # this process handles signals
         asyncio.create_task(status_server.serve())
     prober = asyncio.create_task(probe_loop(usage, seat, stop))
+    mgr.dm_log = RT.DMLog(os.path.join(state_root, "dms.json"))
+    scheduled = None
+    if a.get("routines"):           # its own turns on a schedule (routines.py)
+        scheduled = asyncio.create_task(RT.loop(
+            a["routines"], mgr.routine, RT.Schedule(os.path.join(state_root, "routines.json")),
+            stop))
     judging = None
     if broker is not None:          # its member's requests, by their permission bible (#133)
         from . import judge as J
@@ -571,6 +630,8 @@ async def serve(lab_path, agent_id, host=None, port=None):
     await slack.stop()
     follower.cancel()
     prober.cancel()
+    if scheduled is not None:
+        scheduled.cancel()
     if judging is not None:
         judging.cancel()
 

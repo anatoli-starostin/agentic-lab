@@ -81,7 +81,10 @@ _HUMAN = {"name": (str, False), "slack_user": (str, False), "channels": (list, F
           "auto_mode": (bool, False),
           # decisions taken without them (bible, auto mode) go to the approvals history
           # page, not their DM, and the thread's waiting note is edited once decided
-          "approvals_history": (bool, False)}
+          "approvals_history": (bool, False),
+          # a seat without Slack (e.g. a shared agent's own Claude account): this member
+          # gets its approval requests and bible proposals in their DM, and decides them
+          "approver": (str, False)}
 _CHANNEL = {"type": (str, True), "timeout_s": (int, False), "on_timeout": (str, False)}
 _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           "model": (str, False), "access": (str, False), "workdir": (str, False),
@@ -95,7 +98,13 @@ _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           "keep_free_gb": (int, False),     # a worker prunes its caches below this (#45)
           # a manager: progress lines in small print, a long one folded with a Details
           # button (its Slack app needs interactivity: `lab slack-manifest <manager>`)
-          "fold_progress": (bool, False)}
+          "fold_progress": (bool, False),
+          # a manager: its own instructions, from the admins, added to its system prompt
+          "instructions": (str, False),
+          # a manager: its own turns on a schedule, nobody asking (manager/routines.py)
+          "routines": (list, False),
+          # a manager: it may DM any member on its own, at most this many a day each
+          "dm_members": (int, False)}
 _HOST = {"kind": (str, True), "provider": (str, False), "instance": (str, False),
          "region": (str, False),        # AWS: the instance's region (required with instance:)
          # minutes idle before the secretary stops it (cloud hosts: required; 0: never)
@@ -489,6 +498,13 @@ def check(lab: Lab, today: dt.date | None = None):
             E(where, "'slack_app' applies to managers only")
         if role != "manager" and "turn_budget_min" in a:
             E(where, "'turn_budget_min' applies to managers only")
+        for key in ("instructions", "routines", "dm_members"):
+            if role != "manager" and key in a:
+                E(where, f"'{key}' applies to managers only")
+        if role == "manager":
+            from ..manager import routines as RT
+            for w, msg in RT.check_agent(a):
+                E(f"{where}.{w}", msg)
         if role != "worker" and "keep_free_gb" in a:
             E(where, "'keep_free_gb' applies to workers only")
         if isinstance(a.get("keep_free_gb"), int) and a["keep_free_gb"] < 0:
@@ -594,6 +610,17 @@ def check(lab: Lab, today: dt.date | None = None):
                                       "run as lab-secretary); give it any display_name")
     for hid, h in lab.humans.items():
         mine = [aid for aid in roles.get("manager", []) if lab.agents[aid].get("human") == hid]
+        appr = (h or {}).get("approver")
+        if appr is not None:
+            ah = lab.humans.get(appr)
+            if appr == hid or ah is None:
+                E(f"humans.{hid}", f"approver {appr!r} must be another human in humans")
+            elif not (ah or {}).get("slack_user") or (ah or {}).get("approver"):
+                E(f"humans.{hid}", f"approver {appr!r} needs a slack_user of their own")
+            if (h or {}).get("slack_user"):
+                E(f"humans.{hid}", "has a slack_user and an approver: their requests go to "
+                                   "them; leave out the approver")
+            continue                # their requests go to the approver's DM
         if mine and not (h or {}).get("channels"):
             E(f"humans.{hid}", "has a manager but no permission channel")
         if mine and not (h or {}).get("slack_user"):

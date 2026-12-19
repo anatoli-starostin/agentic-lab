@@ -20,7 +20,7 @@ TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_re
               "post_file",
               "post_worker_file", "send_file_to_worker",
               "read_channel", "shared_vms", "power", "model", "auto_mode", "read_bible",
-              "propose_bible")
+              "propose_bible", "dm_member")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
 log = logging.getLogger("agentic_lab.manager")
@@ -596,9 +596,24 @@ def build(ctx):
             out += ("\nDownloaded: " + ", ".join(paths)) if paths else "\nNo files downloaded."
         return _text(out)
 
+    @tool("dm_member", "Write to a lab member in a Slack DM on your own initiative (only if "
+          "your lab.yaml allows it: a few a day per member). For something they need to "
+          "know or decide, not chatter. `member`: their lab id (e.g. from lab.yaml humans). "
+          "Their reply comes to you as a DM conversation, which is told what you wrote.",
+          {"type": "object", "properties": {"member": {"type": "string"},
+                                            "text": {"type": "string"}},
+           "required": ["member", "text"]})
+    async def dm_member(args):
+        send = getattr(ctx, "dm_member", None)
+        if send is None:
+            return _err("not allowed: this manager may not DM members on its own")
+        out = await send(args.get("member") or "", args.get("text") or "",
+                         asked_by=ctx.requester, from_conv=_conv_key(ctx))
+        return _err(out) if out.startswith("refused") else _text(out)
+
     return create_sdk_mcp_server("lab", tools=[
         list_workers, submit_task, my_tasks, task_status, task_result, cancel_task,
         note_to_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
         send_file_to_worker, read_channel, shared_vms, power, model, auto_mode, read_bible,
-        propose_bible])
+        propose_bible] + ([dm_member] if getattr(ctx, "dm_member", None) else []))

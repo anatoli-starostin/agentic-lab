@@ -114,6 +114,11 @@ class SlackIO:
             ts = (r or {}).get("ts") if hasattr(r, "get") else None
         return ts
 
+    async def open_dm(self, slack_user):
+        """The DM channel with a member (opened if need be)."""
+        r = await self.web.conversations_open(users=slack_user)
+        return r["channel"]["id"]
+
     async def edit(self, channel, ts, text, blocks=None):
         """Replace a message of its own (Slack doesn't notify anyone of an edit)."""
         if blocks:
