@@ -716,6 +716,7 @@ def quiet_http():
     """Every HTTP request a service makes (the secretary polls each worker every few
     seconds) was a log line: tens of thousands a day in syslog and the journal. Only
     warnings and errors from the HTTP client now."""
+    import logging
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
 
