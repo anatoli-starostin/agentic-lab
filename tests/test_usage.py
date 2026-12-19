@@ -94,3 +94,38 @@ def test_web_check_now():
     assert "12% used" in page and "/usage/check/ana" in page and "check failed: boom" in page
     r = client.post("/usage/check/ana", follow_redirects=False)
     assert r.status_code == 303 and calls == ["ana"]
+
+
+def test_a_resumed_sessions_totals_count_once(tmp_path):
+    """ResultMessage.model_usage is the session's running total, and a resumed session
+    starts from all its earlier turns (seen live: a manager's 44M tokens a day shown as
+    13,000M). Measured with Claude Code 2.1.301: three turns, then two resumes."""
+    log = U.UsageLog(str(tmp_path / "usage.json"))
+    m = "claude-haiku-5-5"
+
+    def turn(read, write, out=4):
+        return {"input_tokens": 2, "output_tokens": out, "cache_read_input_tokens": read,
+                "cache_creation_input_tokens": write}
+
+    def totals(n, read, write):
+        return {m: {"inputTokens": 2 * n, "outputTokens": 4 * n,
+                    "cacheReadInputTokens": read, "cacheCreationInputTokens": write}}
+    log.run("conv:C1", totals(1, 11168, 9947), session="s1", turn=turn(11168, 9947))
+    log.run("conv:C1", totals(2, 32282, 14853), session="s1", turn=turn(21114, 4906))
+    log.run("conv:C1", totals(3, 58301, 14888), session="s1", turn=turn(26019, 35))
+    got = log.load()["tasks"]["conv:C1"][m]
+    assert got == {"inputTokens": 6, "outputTokens": 12, "cacheReadInputTokens": 58301,
+                   "cacheCreationInputTokens": 14888}                # once, not 1+2+3 turns
+    # resumed before its totals were kept (just after an upgrade): the turn's own
+    log.run("conv:C2", totals(9, 900000, 50000), session="s2", turn=turn(30000, 100))
+    assert log.load()["tasks"]["conv:C2"][m]["cacheReadInputTokens"] == 30000
+    # totals lower than before: a session that started over
+    log.run("conv:C2", totals(1, 5000, 10), session="s2", turn=turn(5000, 10))
+    assert log.load()["tasks"]["conv:C2"][m]["cacheReadInputTokens"] == 35000
+    # a subagent's model: its growth too
+    two = totals(4, 60000, 15000)
+    two["claude-sonnet-5-5"] = {"inputTokens": 1, "outputTokens": 2, "cacheReadInputTokens": 3,
+                                "cacheCreationInputTokens": 4}
+    log.run("conv:C1", two, session="s1", turn=turn(1699, 112))
+    t = log.load()["tasks"]["conv:C1"]
+    assert t[m]["cacheReadInputTokens"] == 60000 and t["claude-sonnet-5-5"]["outputTokens"] == 2

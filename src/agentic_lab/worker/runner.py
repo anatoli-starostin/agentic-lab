@@ -594,7 +594,8 @@ class SdkRunner:
                         elif isinstance(msg, ResultMessage):
                             result_msg = msg
                             if self.usage:
-                                self.usage.run(task.id, msg.model_usage)
+                                self.usage.run(task.id, msg.model_usage, session=msg.session_id,
+                                               turn=msg.usage)
                                 if msg.is_error and "limit" in (msg.result or "").lower():
                                     self.usage.limit_hit(msg.result)
                     # notes that came after its last step, as it ended its turn: one

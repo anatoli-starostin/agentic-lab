@@ -353,7 +353,8 @@ class Brain:
                 elif isinstance(msg, ResultMessage):
                     out["reply"] = msg.result
                     if self.usage:
-                        self.usage.run(f"conv:{ctx.conv.key}", msg.model_usage)
+                        self.usage.run(f"conv:{ctx.conv.key}", msg.model_usage,
+                                       session=msg.session_id, turn=msg.usage)
 
         deadline = asyncio.get_running_loop().time() + budget
         query = prompt
