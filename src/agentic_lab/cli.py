@@ -717,7 +717,7 @@ def quiet_http():
     seconds) was a log line: tens of thousands a day in syslog and the journal. Only
     warnings and errors from the HTTP client now."""
     import logging
-X
+    for name in ("httpx2", "httpcore2", "httpx", "httpcore"):   # the lab's client: httpx2
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
