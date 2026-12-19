@@ -924,6 +924,8 @@ class Broker:
                 raise BrokerError("not shown in full, so it can only be denied")
             t = now()
             decision = {"action": action, "by": req.human, "at": _iso(t), "note": note}
+            if self.humans.get(req.human, {}).get("approver"):     # decided for that seat
+                decision["approver"] = self.humans[req.human]["approver"]
             if action in ("hour", "task"):
                 until = t + (dt.timedelta(hours=1) if action == "hour" else TASK_GRANT_MAX)
                 grants = [{**o, "expires": _iso(until), "granted_by": req.human,

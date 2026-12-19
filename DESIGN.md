@@ -285,6 +285,35 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   `turn_budget_min` (default 5) is cut off, and it gets one short turn to hand the rest to a
   worker; a message arriving meanwhile gets an immediate "still working" reply.
 - Auto-compacts its context early (17% of the window) to keep long conversations cheap.
+- **A manager of the lab's own** (e.g. one that keeps order: PRs, issues, a wiki), shared
+  by everyone and acting on its own (`manager/routines.py`):
+  - **its own seat**: a `humans` entry for a Claude account that has no Slack, with an
+    `approver` (a member): its approval requests and bible proposals go to the approver's
+    DM, who decides them for it. Its own permission bible (and auto mode) decides what it
+    may do on its own, so nothing waits on anyone.
+  - **`instructions`**: the admins' words for it alone, added to its system prompt after
+    the lab's `agent_notes` (which they never widen).
+  - **`loops`**: it works on its own, around the clock, nobody asking (e.g. through a task
+    list its instructions name): one run at a time, each a fresh session (its memory
+    carries what it learnt) for its own seat; the next starts `pause_min` after one ends,
+    `idle_min` after one that found nothing to do (`<idle>`). What it says goes to the
+    loop's `channel`, only when there is something to say. When the next run is due is
+    kept on disk, so a restart doesn't make it run early.
+    The loops are **off until its controller starts them**: the member whose seat it
+    runs on, or that seat's approver; only in their DM with it (`work_loop`: status,
+    start, stop), and each switch is said in the loops' channels. On or off is kept on
+    disk.
+  - **`dm_members: N`**: it may write to any member in a DM (`dm_member`), at most N a day
+    each; their DM conversation is told what it wrote, so a reply is understood.
+  - **`flat_channels`**: channels it follows whole, top level and every thread, joining in
+    unasked when it has something useful to say (else `<silent>`). The top level is one
+    conversation, like a DM, answered at the top level (with the channel's latest
+    messages, its own included); a thread is a conversation of its own, answered in the
+    thread (the first time, with the thread so far and the top level before it). It never
+    starts a thread itself. Other channels are unchanged.
+  - **a narrower token**: `github.accounts.<name>.login` names the bot account when the
+    entry's name isn't it, so the same bot can have a second token (e.g. a fine-grained one
+    limited to the repositories this manager may touch) without sharing another agent's.
 
 ### 4.4 GitHub for agents
 
@@ -1037,6 +1066,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-12-09 | **A manager can steer a running task** (`note_to_task`, #123): a note on the task, delivered after the worker's current step, rather than cancel-and-resubmit or a follow-up task. |
 | 2026-12-09 | **Permission bibles** (#133): a manager decides its member's requests by the member's own exact rules, which only the member changes (approving its manager's proposal in Lab Approvals). Judged in an isolated Opus call, checked in code (quoted clause, scope), anything unsure goes to the member; switched on per member in lab.yaml. |
 | 2026-12-13 | **Bibles after a trial** (#133): the judge sees all the member's messages of the past day and the lab's facts (their machines, held shared VMs) and judges the clause, not the work; **auto mode** (decided by the bible alone, nobody waits; `auto` clauses); the lab's **default bible** in lab.yaml. |
+| 2026-12-19 | **A manager of the lab's own**: a seat without Slack decided by its `approver`, `instructions` for one manager, `loops` (it works on its own, around the clock, once its controller starts it) and `dm_members` (it may write to members, a few a day each). |
 
 ## 14. Open questions
 

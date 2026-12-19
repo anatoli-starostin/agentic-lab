@@ -12,6 +12,12 @@ Shared by managers and the secretary. Scope:
     too), never another channel.
   - In a thread it's involved in, it sees every message and decides for itself whether to
     answer (it may answer `<silent>`): judgment stays in the model, not in filters.
+  - A "flat" channel (lab.yaml `flat_channels` on a manager): the agent follows all of it,
+    top level and every thread, and decides for itself whether to join in when it isn't
+    mentioned. The top level is one conversation, like a DM, answered at the top level
+    (with the channel's latest messages, its own included, for context); a thread is a
+    conversation of its own, answered in the thread (the first time, with the thread so
+    far and the top level before it). It never starts a thread itself.
   - Every message is checked against lab.yaml: the sender must be a lab member who may use
     this agent (a dedicated agent serves only its own member).
   - Attachments are downloaded into the agent's working folder; the agent is told where.
@@ -76,8 +82,9 @@ class Incoming:
 
 
 class SlackIO:
+    flat = frozenset()      # channels whose top level is one conversation (flat_channels)
     def __init__(self, bot_token, app_token, members, may_use, on_message, inbox,
-                 engaged=None, on_home=None, on_action=None):
+                 engaged=None, on_home=None, on_action=None, flat=()):
         """`members`: {slack user id: human id}; `may_use(human) -> (ok, reason)`;
         `on_message(Incoming)` is awaited per message (the caller serializes per
         conversation); `inbox`: folder for attachments; `engaged`: a set of thread keys
@@ -92,6 +99,7 @@ class SlackIO:
         # awaited with (slack user, lab member or None, action_id, value, {channel, ts,
         # thread_ts, text}) when someone clicks one of the agent's buttons
         self.on_action = on_action
+        self.flat = set(flat)           # channels whose top level is one conversation
         self.me = None
 
     # ── sending ──────────────────────────────────────────────────────────────
@@ -113,6 +121,11 @@ class SlackIO:
                                                 text=text[i:i + MAX_TEXT], unfurl_links=False)
             ts = (r or {}).get("ts") if hasattr(r, "get") else None
         return ts
+
+    async def open_dm(self, slack_user):
+        """The DM channel with a member (opened if need be)."""
+        r = await self.web.conversations_open(users=slack_user)
+        return r["channel"]["id"]
 
     async def edit(self, channel, ts, text, blocks=None):
         """Replace a message of its own (Slack doesn't notify anyone of an edit)."""
@@ -402,13 +415,20 @@ class SlackIO:
             if etype != "message":
                 return
             thread_ts, mentioned = ev.get("thread_ts"), True
+        elif etype == "app_mention" and channel in self.flat and not ev.get("thread_ts"):
+            thread_ts, mentioned = None, True       # a flat channel: answered at the top
         elif etype == "app_mention":
             thread_ts, mentioned = ev.get("thread_ts") or ts, True
         elif etype == "message" and ev.get("thread_ts"):
             thread_ts = ev["thread_ts"]
-            if mentioned_here or f"{channel}/{thread_ts}" not in self.engaged:
+            if mentioned_here or (f"{channel}/{thread_ts}" not in self.engaged
+                                  and channel not in self.flat):   # a flat one: every thread
                 return                  # mentions arrive as app_mention; other threads aren't ours
             mentioned = False
+        elif etype == "message" and channel in self.flat:
+            if mentioned_here:
+                return                  # it arrives as app_mention too
+            thread_ts, mentioned = None, False
         else:
             return
 
@@ -425,11 +445,15 @@ class SlackIO:
             return
 
         history, recent = [], []
-        key = channel if private and thread_ts is None else f"{channel}/{thread_ts}"
-        if not private and key not in self.engaged:
+        key = channel if thread_ts is None else f"{channel}/{thread_ts}"
+        if not private and thread_ts is None:       # a flat channel's top level
+            recent = await self.channel_recent(channel, ts)
+        elif not private and key not in self.engaged:
             self.engaged.add(key)
             if thread_ts != ts:         # mentioned partway through a thread: read it first
                 history = await self._history(channel, thread_ts, ts)
+                if channel in self.flat:    # ...and what the top level said before it
+                    recent = await self.channel_recent(channel, thread_ts)
             else:                       # a new thread: what the channel was just saying
                 recent = await self.channel_recent(channel, ts)
         files = await self._download(ev.get("files") or [], key) if ev.get("files") else []
