@@ -414,7 +414,7 @@ def check(lab: Lab, today: dt.date | None = None):
             E(where, msg)
     if "portal" in lab.data:
         from ..portal.config import check as check_portal
-        for where, msg in check_portal(lab.data["portal"], lab.hosts):
+        for where, msg in check_portal(lab.data["portal"], lab.hosts, lab.github_accounts):
             E(where, msg)
     if "default_bible" in lab.data:
         from ..policy import bible as BB

@@ -1,39 +1,42 @@
 """The portal's web app.
 
-  GET  /                          the landing page: its entries and lab.yaml's links
-  GET  /p/<name>/<path>           an entry's page (its latest version) and live data files
-  GET|POST /gw/<source>/<path>    the gateway: read-only requests to a source (W&B...),
-                                  with the source's key added here; for lab members only
-  POST   /api/pages/<name>        publish a version (tar.gz body; title, description,
-                                  visibility, owner as query parameters)   [agent token]
-  PUT    /api/pages/<name>/data/<path>   replace one live data file          [agent token]
-  DELETE /api/pages/<name>        remove an entry                            [agent token]
-  GET    /api/pages               the entries                                [agent token]
+  GET  /                          the landing page: the branch's pages and lab.yaml's links
+  GET  /p/<name>/<path>           a page's files, as on the branch
+  GET|POST /gw/<source>/<path>    the gateway: read-only requests to a source, the source's
+                                  key added here; for lab members only
 
 Who's viewing comes from `tailscale serve` (Tailscale-User-Login), trusted only on
-requests from 127.0.0.1, where the portal listens. An agent publishes for the member it
-works for: a dedicated agent for its own member, a shared one for any member.
+requests from 127.0.0.1, where the portal listens.
+
+Gateway sources (lab.yaml `portal.sources`), by `auth`:
+  wandb   W&B's API: GET, or POST of a GraphQL query (never a mutation)
+  s3      a bucket, under `prefix` only: GET <key> reads an object, GET ?list=<sub> lists
+          keys (S3 Signature V4 with the source's access key)
+  bearer  GET only, `Authorization: Bearer <key>`
+  none    GET only
 """
 import base64
+import datetime as dt
+import hashlib
 import hmac
 import html
 import json
 import re
+import urllib.parse
+import xml.etree.ElementTree as ET
 
 import httpx2
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, RedirectResponse,
-                                 Response)
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from .store import MAX_BYTES, MAX_DATA_BYTES, Store, StoreError
-
-AUTH_KINDS = ("wandb", "bearer", "none")
+AUTH_KINDS = ("wandb", "s3", "bearer", "none")
 GW_TIMEOUT_S = 30
-GW_MAX_BYTES = 20 * 2**20
+GW_MAX_BYTES = 50 * 2**20
 _MUTATION = re.compile(r"\b(mutation|subscription)\b")
-_PASS_HEADERS = ("content-type", "content-encoding", "cache-control", "etag", "last-modified")
+_PASS_HEADERS = ("content-type", "cache-control", "etag", "last-modified")
+_KEY = re.compile(r"^[A-Za-z0-9._/=-]*$")
 
 
 def read_only(kind, method, path, body):
@@ -51,6 +54,71 @@ def read_only(kind, method, path, body):
     return f"only reads through the portal ({method} isn't one here)"
 
 
+# ── S3 Signature V4 (GET only) ───────────────────────────────────────────────
+
+def _hmac(key, msg):
+    return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+
+def sigv4_headers(url, region, access_key, secret_key, now=None, service="s3"):
+    """Headers that sign a GET of `url` (AWS Signature Version 4, empty payload)."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    amz_date, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    u = urllib.parse.urlsplit(url)
+    payload = hashlib.sha256(b"").hexdigest()
+    query = "&".join(f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(v, safe='-_.~')}"
+                     for k, v in sorted(urllib.parse.parse_qsl(u.query, keep_blank_values=True)))
+    headers = {"host": u.netloc, "x-amz-content-sha256": payload, "x-amz-date": amz_date}
+    signed = ";".join(sorted(headers))
+    canonical = "\n".join(["GET", u.path or "/", query,
+                           "".join(f"{k}:{headers[k]}\n" for k in sorted(headers)), signed,
+                           payload])
+    scope = f"{day}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope,
+                         hashlib.sha256(canonical.encode()).hexdigest()])
+    key = _hmac(_hmac(_hmac(_hmac(("AWS4" + secret_key).encode(), day), region), service),
+                "aws4_request")
+    sig = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    return {"x-amz-content-sha256": payload, "x-amz-date": amz_date,
+            "Authorization": f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
+                             f"SignedHeaders={signed}, Signature={sig}"}
+
+
+def s3_request(src, key_pair, path, query):
+    """(url, headers) for a read under the source's bucket and prefix, or raises
+    ValueError. `?list=<sub>` lists keys; otherwise `path` is an object's key."""
+    prefix = (src.get("prefix") or "").lstrip("/")
+    base = f"{src['url'].rstrip('/')}/{src['bucket']}"
+    if "list" in query:
+        sub = query.get("list") or ""
+        if not _KEY.match(sub) or ".." in sub:
+            raise ValueError("bad list prefix")
+        params = {"list-type": "2", "prefix": prefix + sub, "max-keys": "1000"}
+        if query.get("token"):
+            params["continuation-token"] = query["token"]
+        url = base + "/?" + urllib.parse.urlencode(params)
+    else:
+        if not path or not _KEY.match(path) or ".." in path.split("/"):
+            raise ValueError("bad key")
+        url = base + "/" + urllib.parse.quote(prefix + path, safe="/-_.~")
+    access, secret = (key_pair or {}).get("access_key_id", ""), (key_pair or {}).get(
+        "secret_access_key", "")
+    return url, sigv4_headers(url, src.get("region", "us-east-1"), access, secret)
+
+
+def s3_listing(xml_bytes, prefix):
+    """ListObjectsV2's answer as JSON: keys relative to the source's prefix."""
+    root = ET.fromstring(xml_bytes)
+    ns = {"s": root.tag.split("}")[0].strip("{")} if root.tag.startswith("{") else {}
+    q = (lambda t: f"s:{t}") if ns else (lambda t: t)
+    keys = [{"key": (c.findtext(q("Key"), "", ns) or "")[len(prefix):],
+             "size": int(c.findtext(q("Size"), "0", ns) or 0),
+             "modified": c.findtext(q("LastModified"), "", ns)}
+            for c in root.findall(q("Contents"), ns)]
+    nxt = root.findtext(q("NextContinuationToken"), None, ns)
+    return {"keys": keys, "next": nxt}
+
+
 def auth_header(kind, key):
     if kind == "wandb":         # W&B's API: HTTP basic, user "api", the key as password
         return {"Authorization": "Basic " + base64.b64encode(f"api:{key}".encode()).decode()}
@@ -59,9 +127,11 @@ def auth_header(kind, key):
     return {}
 
 
-def app(store: Store, lab, tokens, sources=None, keys=None, transport=None):
-    """`tokens`: {token: agent id}; `sources`: lab.yaml's {name: {url, auth}}; `keys`:
-    {source: its key}; `transport`: for tests."""
+# ── the app ──────────────────────────────────────────────────────────────────
+
+def app(content, lab, sources=None, keys=None, transport=None):
+    """`content`: portal.content.Content; `sources`: lab.yaml's {name: {...}}; `keys`:
+    {source: its key (a string; for s3 {access_key_id, secret_access_key})}."""
     sources, keys = sources or {}, keys or {}
     logins = {(h or {}).get("tailscale_login", "").lower(): hid
               for hid, h in lab.humans.items() if (h or {}).get("tailscale_login")}
@@ -75,49 +145,30 @@ def app(store: Store, lab, tokens, sources=None, keys=None, transport=None):
         member = logins.get(login)
         return member, bool(member and (lab.humans.get(member) or {}).get("admin"))
 
-    def may_see(entry, member, admin):
-        return entry.get("visibility", "team") == "team" or admin or entry.get("owner") == member
-
-    def agent_of(request):
-        scheme, _, token = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() == "bearer" and token:
-            for known, agent in tokens.items():
-                if hmac.compare_digest(known.encode(), token.encode()):
-                    return agent
-        return None
-
-    def may_act_for(agent, member):
-        a = lab.agents.get(agent) or {}
-        if member not in lab.humans:
-            return False
-        return a.get("access", "dedicated") == "shared" or a.get("human") == member
+    def may_see(page, member, admin):
+        return page.get("visibility") != "owner" or admin or page.get("owner") == member
 
     def err(msg, status=400):
         return JSONResponse({"error": msg}, status_code=status)
 
-    # ── viewing ──────────────────────────────────────────────────────────────
-
     async def landing(request: Request):
         member, admin = viewer(request)
-        entries = [e for e in store.entries() if may_see(e, member, admin)]
-        return HTMLResponse(landing_html(lab, entries, member))
+        pages = [p for p in content.pages() if may_see(p, member, admin)]
+        from .content import describe
+        return HTMLResponse(landing_html(lab, pages, member, describe(content)))
 
     async def page(request: Request):
-        name, path = request.path_params["name"], request.path_params.get("path", "")
+        name = request.path_params["name"]
         member, admin = viewer(request)
-        try:
-            entry = store.meta(name)
-        except StoreError:
-            entry = None
-        if entry is None or not may_see(entry, member, admin):
+        p = content.page(name)
+        if p is None or not may_see(p, member, admin):
             return Response("Not found", status_code=404)
         if "path" not in request.path_params:
             return RedirectResponse(f"/p/{name}/")
-        full = store.file(name, path)
+        full = content.file(name, request.path_params["path"])
         if full is None:
             return Response("Not found", status_code=404)
-        live = path.startswith("data/")
-        return FileResponse(full, headers={"Cache-Control": "no-store" if live else "no-cache"})
+        return FileResponse(full, headers={"Cache-Control": "no-cache"})
 
     async def gateway(request: Request):
         member, _ = viewer(request)
@@ -127,131 +178,78 @@ def app(store: Store, lab, tokens, sources=None, keys=None, transport=None):
         src = sources.get(name)
         if src is None:
             return err(f"no source {name!r}", 404)
+        kind = src.get("auth", "none")
         body = await request.body()
-        if len(body) > 1 * 2**20:
+        if len(body) > 2**20:
             return err("request too large", 413)
-        why = read_only(src.get("auth", "none"), request.method, path, body)
+        why = read_only(kind, request.method, path, body)
         if why:
             return err(why, 403)
-        url = src["url"].rstrip("/") + "/" + path
-        headers = {"Content-Type": request.headers.get("content-type", "application/json"),
-                   **auth_header(src.get("auth", "none"), keys.get(name, ""))}
+        if name not in keys and kind != "none":
+            return err(f"the portal has no key for {name} yet", 503)
+        q = dict(request.query_params)
+        try:
+            if kind == "s3":
+                url, headers = s3_request(src, keys.get(name), path, q)
+                q = None
+            else:
+                url = src["url"].rstrip("/") + "/" + path
+                headers = {"Content-Type": request.headers.get("content-type", "application/json"),
+                           **auth_header(kind, keys.get(name, ""))}
+        except ValueError as e:
+            return err(str(e))
         try:
             async with httpx2.AsyncClient(timeout=GW_TIMEOUT_S, transport=transport) as c:
-                r = await c.request(request.method, url, params=dict(request.query_params),
+                r = await c.request(request.method, url, params=q,
                                     content=body if request.method == "POST" else None,
                                     headers=headers)
         except httpx2.HTTPError as e:
             return err(f"{name} didn't answer ({type(e).__name__})", 502)
         if len(r.content) > GW_MAX_BYTES:
             return err("the answer is too large for the portal", 502)
+        if kind == "s3" and "list" in request.query_params and r.status_code == 200:
+            try:
+                return JSONResponse(s3_listing(r.content, (src.get("prefix") or "").lstrip("/")))
+            except ET.ParseError:
+                return err(f"{name} answered something that isn't a listing", 502)
         return Response(r.content, status_code=r.status_code,
                         headers={k: v for k, v in r.headers.items()
-                                 if k.lower() in _PASS_HEADERS and k.lower() != "content-encoding"})
-
-    # ── publishing (agents) ──────────────────────────────────────────────────
-
-    async def publish(request: Request):
-        agent = agent_of(request)
-        if not agent:
-            return err("unknown token", 401)
-        name, q = request.path_params["name"], request.query_params
-        owner = q.get("owner") or (lab.agents.get(agent) or {}).get("human")
-        if not may_act_for(agent, owner):
-            return err(f"{agent} doesn't publish for {owner!r}", 403)
-        body = await request.body()
-        if len(body) > MAX_BYTES:
-            return err("too large", 413)
-        try:
-            old = store.meta(name)
-            if old is not None and old.get("owner") != owner:
-                return err(f"{name!r} is {old.get('owner')}'s: choose another name", 409)
-            n = store.publish(name, body, q.get("title", ""), owner, by=agent,
-                              description=q.get("description", ""),
-                              visibility=q.get("visibility", "team"))
-        except StoreError as e:
-            return err(str(e))
-        return JSONResponse({"name": name, "version": n, "path": f"/p/{name}/"})
-
-    async def put_data(request: Request):
-        agent = agent_of(request)
-        if not agent:
-            return err("unknown token", 401)
-        name, path = request.path_params["name"], request.path_params["path"]
-        try:
-            m = store.meta(name)
-            if m is None:
-                return err(f"no entry {name!r}: publish its page first", 404)
-            if not may_act_for(agent, m.get("owner")):
-                return err(f"{name!r} is {m.get('owner')}'s", 403)
-            body = await request.body()
-            if len(body) > MAX_DATA_BYTES:
-                return err("too large", 413)
-            store.put_data(name, path, body, by=agent)
-        except StoreError as e:
-            return err(str(e))
-        return JSONResponse({"name": name, "path": f"/p/{name}/data/{path}"})
-
-    async def remove(request: Request):
-        agent = agent_of(request)
-        if not agent:
-            return err("unknown token", 401)
-        name = request.path_params["name"]
-        try:
-            m = store.meta(name)
-            if m is None:
-                return err(f"no entry {name!r}", 404)
-            if not may_act_for(agent, m.get("owner")):
-                return err(f"{name!r} is {m.get('owner')}'s", 403)
-            store.remove(name)
-        except StoreError as e:
-            return err(str(e))
-        return JSONResponse({"removed": name})
-
-    async def listing(request: Request):
-        if not agent_of(request):
-            return err("unknown token", 401)
-        return JSONResponse({"pages": [{k: e.get(k) for k in (
-            "name", "title", "owner", "visibility", "updated", "description")}
-            for e in store.entries()]})
+                                 if k.lower() in _PASS_HEADERS})
 
     return Starlette(routes=[
         Route("/", landing),
         Route("/p/{name}", page),
         Route("/p/{name}/{path:path}", page),
         Route("/gw/{source}/{path:path}", gateway, methods=["GET", "POST"]),
-        Route("/api/pages", listing),
-        Route("/api/pages/{name}", publish, methods=["POST"]),
-        Route("/api/pages/{name}", remove, methods=["DELETE"]),
-        Route("/api/pages/{name}/data/{path:path}", put_data, methods=["PUT"]),
     ])
 
 
 # ── the landing page ─────────────────────────────────────────────────────────
 
-def landing_html(lab, entries, member):
+def landing_html(lab, pages, member, served):
     e = html.escape
-    who = (lab.humans.get(member) or {}).get("name") or member if member else None
+    who = ((lab.humans.get(member) or {}).get("name") or member) if member else None
     links = (lab.data.get("portal") or {}).get("links") or []
-    cards = []
-    for x in links:
-        cards.append(_card(e(x.get("title", "")), e(x.get("description", "")), e(x["url"]),
-                           "link", "", ""))
-    for x in sorted(entries, key=lambda x: x.get("updated", ""), reverse=True):
-        owner = (lab.humans.get(x.get("owner")) or {}).get("name") or x.get("owner") or ""
-        meta = f"{e(owner)} · updated {e((x.get('updated') or '')[:16].replace('T', ' '))} UTC"
-        cards.append(_card(e(x.get("title", "")), e(x.get("description", "")),
-                           f"/p/{e(x['name'])}/", "only you" if x.get("visibility") == "owner"
-                           else "", meta, e(x.get("owner") or "")))
-    body = "\n".join(cards) or '<p class="empty">Nothing here yet. Ask your agent to publish a page or a dashboard.</p>'
+    cards = [_card(e(x.get("title", "")), e(x.get("description", "")), e(x["url"]), "link", "",
+                   "") for x in links]
+    for p in pages:
+        owner = (lab.humans.get(p.get("owner")) or {}).get("name") or p.get("owner") or ""
+        cards.append(_card(e(p["title"]), e(p["description"]), f"/p/{e(p['name'])}/",
+                           "only you" if p.get("visibility") == "owner" else "", e(owner),
+                           e(str(p.get("owner") or ""))))
+    body = "\n".join(cards) or '<p class="empty">No pages yet.</p>'
+    where = (f"{e(served['repo'])} · {e(served['branch'])} · {e(served['path'])}/"
+             + (f" @ {e(served['commit'])}" if served.get("commit") else ""))
+    if served.get("problem"):
+        where += f' · <span class="warn">last fetch failed: {e(served["problem"])}</span>'
     return PAGE.format(lab=e(lab.name), who=e(f"Signed in as {who}") if who else "",
-                       cards=body)
+                       cards=body, where=where)
 
 
 def _card(title, desc, href, badge, meta, owner):
     badge_html = f'<span class="badge">{badge}</span>' if badge else ""
-    return (f'<a class="card" href="{href}" data-owner="{owner}" data-text="{title.lower()} '
-            f'{desc.lower()}"><div class="t">{title}{badge_html}</div>'
+    return (f'<a class="card" href="{href}" data-text="{title.lower()} {desc.lower()} '
+            f'{owner.lower()}"><div class="t">{title}{badge_html}</div>'
             f'<div class="d">{desc}</div><div class="m">{meta}</div></a>')
 
 
@@ -260,34 +258,36 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{lab} portal</title>
 <style>
-:root {{ --bg:#f6f7fb; --fg:#1d2033; --muted:#6b7089; --card:#fff; --line:#e3e6f0; --acc:#283593; }}
+:root {{ --bg:#f6f7fb; --fg:#1d2033; --muted:#6b7089; --card:#fff; --line:#e3e6f0; --acc:#283593; --warn:#b3261e; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg:#14161f; --fg:#e8eaf6; --muted:#9aa0bd;
-  --card:#1d2030; --line:#2c3047; --acc:#9fa8da; }} }}
+  --card:#1d2030; --line:#2c3047; --acc:#9fa8da; --warn:#f2b8b5; }} }}
 * {{ box-sizing:border-box; }}
 body {{ margin:0; font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); }}
 header {{ padding:28px 16px 8px; max-width:1100px; margin:0 auto; display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; justify-content:space-between; }}
 h1 {{ margin:0; font-size:24px; }} h1 span {{ color:var(--acc); }}
-.who {{ color:var(--muted); font-size:13px; }}
+.who, footer {{ color:var(--muted); font-size:13px; }}
 .bar {{ max-width:1100px; margin:0 auto; padding:8px 16px; }}
 input {{ width:100%; max-width:420px; padding:9px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font:inherit; }}
-main {{ max-width:1100px; margin:0 auto; padding:12px 16px 40px; display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; }}
+main {{ max-width:1100px; margin:0 auto; padding:12px 16px 24px; display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; }}
 .card {{ display:block; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--card); color:inherit; text-decoration:none; }}
 .card:hover {{ border-color:var(--acc); }}
 .t {{ font-weight:600; margin-bottom:6px; }} .d {{ color:var(--muted); font-size:14px; }}
 .m {{ color:var(--muted); font-size:12px; margin-top:10px; }}
 .badge {{ margin-left:8px; font-size:11px; font-weight:500; padding:1px 7px; border-radius:10px; border:1px solid var(--line); color:var(--muted); }}
-.empty {{ color:var(--muted); }}
+.empty {{ color:var(--muted); }} .warn {{ color:var(--warn); }}
+footer {{ max-width:1100px; margin:0 auto; padding:0 16px 32px; }}
 </style></head><body>
 <header><h1>{lab} <span>portal</span></h1><div class="who">{who}</div></header>
 <div class="bar"><input id="q" type="search" placeholder="Search pages and dashboards" aria-label="Search"></div>
 <main id="cards">
 {cards}
 </main>
+<footer>Pages from {where}</footer>
 <script>
 document.getElementById('q').addEventListener('input', function () {{
   var q = this.value.toLowerCase();
   document.querySelectorAll('.card').forEach(function (c) {{
-    c.style.display = (c.dataset.text + ' ' + c.dataset.owner).indexOf(q) >= 0 ? '' : 'none';
+    c.style.display = c.dataset.text.indexOf(q) >= 0 ? '' : 'none';
   }});
 }});
 </script>

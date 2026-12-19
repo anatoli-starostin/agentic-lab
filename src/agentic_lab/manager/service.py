@@ -290,7 +290,6 @@ class Manager:
                                work_loop=(self.work_loop if self.controls_loops(
                                    requester, private) else None),
                                workspaces=self.workspaces,
-                               portal=getattr(self, "portal", None),
                                guest=self.is_guest(requester),
                                owner_name=(self.lab.humans.get(owner) or {}).get("name") or owner,
                                guest_name=(self.lab.humans.get(requester) or {}).get("name")
@@ -639,8 +638,6 @@ async def serve(lab_path, agent_id, host=None, port=None):
                if (h or {}).get("slack_user")}
     mgr = Manager(lab, agent_id, None, brain, workers, broker, state, memory, workdir)
     mgr.secretary = SecretaryClient.from_config(_read_secret(f"{CONFIG}/secretary.yaml"))
-    from ..portal.client import PortalClient
-    mgr.portal = PortalClient.from_config()     # the lab's portal, if it has one
     slack = SlackIO(slack_env["SLACK_BOT_TOKEN"], slack_env["SLACK_APP_TOKEN"], members,
                     mgr.may_use, mgr.on_message, os.path.join(workdir, "inbox"),
                     engaged=state.engaged, on_action=mgr.on_action,

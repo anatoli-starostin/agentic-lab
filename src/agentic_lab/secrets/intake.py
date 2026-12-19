@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass
 
 NAMES = ("claude-token", "slack-app", "nebius-sa", "github-token", "github-app", "aws-key",
-         "api-key")
+         "api-key", "s3-key")
 # what each secret is made of, for the web form: (field, label, required prefix)
 FIELDS = {
     "claude-token": [("value", "Claude token (sk-ant-…)", "sk-ant-")],
@@ -40,6 +40,9 @@ FIELDS = {
     "github-token": [("value", "GitHub token (github_pat_… or ghp_…)", "")],
     # a key of one of the portal's sources (owner service:portal-<source>), e.g. W&B
     "api-key": [("value", "API key", "")],
+    # an S3-compatible bucket's access key, any provider (owner service:portal-<source>)
+    "s3-key": [("access_key_id", "Access key id", ""),
+               ("secret_access_key", "Secret access key", "")],
     # a GitHub App's private key (the .pem GitHub downloads), owner service:github-<slug>
     "github-app": [("private_key", "The app's private key (the .pem file's contents)",
                     "-----BEGIN")],
@@ -394,7 +397,7 @@ def check_value(name, value):
         raise IntakeError("that doesn't look like a Claude token")
     if name == "slack-app":
         return f"SLACK_BOT_TOKEN={out['bot']}\nSLACK_APP_TOKEN={out['app']}"
-    if name == "aws-key":
+    if name in ("aws-key", "s3-key"):
         return json.dumps(out)
     if name == "nebius-sa":
         if "PRIVATE KEY-----" not in out["private_key"]:

@@ -1,40 +1,67 @@
 """`lab portal serve`: the portal as a system service, as its own Unix user (lab-portal),
 listening on 127.0.0.1 behind `tailscale serve` (HTTPS on the tailnet, and who's viewing).
 
-    ~/.config/agentic-lab/agent-tokens.yaml   {agent: token}: who may publish
-    ~/.config/agentic-lab/sources.yaml        {source: key}: the gateway's keys
-    ~/.local/state/agentic-lab/portal/        the entries
+    ~/.config/agentic-lab/github-token      reads the content's repository
+    ~/.config/agentic-lab/sources.yaml      {source: key}: the gateway's keys
+    ~/.local/state/agentic-lab/portal/      the repository and its snapshots
 """
+import json
 import os
+import threading
 
 import yaml
 
 from ..registry import load as load_lab
 from .app import app
-from .store import Store
+from .content import Content
 
 CONFIG = "~/.config/agentic-lab"
 STATE = "~/.local/state/agentic-lab/portal"
-PORT = 8790
 
 
-def _yaml(path):
+def _read(path):
     try:
         with open(os.path.expanduser(path)) as f:
-            return yaml.safe_load(f) or {}
+            return f.read()
     except FileNotFoundError:
-        return {}
+        return None
+
+
+def keys_of(text):
+    """sources.yaml: {source: key}; an s3 source's key is its JSON {access_key_id, ...}."""
+    out = {}
+    for s, k in (yaml.safe_load(text or "") or {}).items():
+        if not k:
+            continue
+        k = str(k).strip()
+        if k.startswith("{"):
+            try:
+                k = json.loads(k)
+            except ValueError:
+                continue
+        out[s] = k
+    return out
 
 
 def build(lab_path, config=CONFIG, state=STATE):
+    """(the app, its Content)."""
     lab = load_lab(lab_path)
     portal = lab.data.get("portal") or {}
-    tokens = {t: a for a, t in _yaml(f"{config}/agent-tokens.yaml").items() if t}
-    keys = {s: str(k).strip() for s, k in _yaml(f"{config}/sources.yaml").items() if k}
-    store = Store(os.path.expanduser(state))
-    return app(store, lab, tokens, sources=portal.get("sources") or {}, keys=keys)
+    c = portal.get("content") or {}
+    token = (_read(f"{config}/github-token") or "").strip() or None
+    os.makedirs(os.path.expanduser(state), mode=0o700, exist_ok=True)
+    content = Content(os.path.expanduser(state), c.get("repo", ""), c.get("branch", "main"),
+                      c.get("path", "portal"), token=token)
+    keys = keys_of(_read(f"{config}/sources.yaml"))
+    return app(content, lab, sources=portal.get("sources") or {}, keys=keys), content
 
 
-def serve(lab_path, host="127.0.0.1", port=PORT):
+def serve(lab_path, host="127.0.0.1", port=8790):
     import uvicorn
-    uvicorn.run(build(lab_path), host=host, port=port, log_level="warning", access_log=False)
+    web, content = build(lab_path)
+    stop = threading.Event()
+    threading.Thread(target=content.loop, args=(stop,), daemon=True, name="portal-sync").start()
+    try:
+        uvicorn.run(web, host=host, port=port, log_level="warning", access_log=False)
+    finally:
+        stop.set()

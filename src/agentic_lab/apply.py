@@ -200,10 +200,6 @@ def host_plan(lab, host, tokens, intake=intake_secret, member_env=intake_member_
             _, port = lab.address(aid)
             envs[f"/etc/agentic-lab/manager-{aid}.env"] = f"LAB_BIND=@TAILNET_IP@\nLAB_PORT={port}\n"
             units.append(("lab-manager@.service", f"lab-manager@{aid}"))
-        if portal and role in ("worker", "manager"):     # publishing on the portal
-            files[f"/home/{user}/.config/agentic-lab/portal.yaml"] = (user, "600", yaml.safe_dump(
-                {"url": f"https://{host_name(lab, portal['host'])}",
-                 "token": tokens.get(f"portal:{aid}")}))
         for bot in lab.github_names(aid):    # its GitHub identities' secrets (service only)
             kind, ext = (("github-app", "pem") if lab.github_is_app(bot)
                          else ("github-token", "token"))
@@ -264,18 +260,25 @@ def host_plan(lab, host, tokens, intake=intake_secret, member_env=intake_member_
             users.append("lab-secretary")
     portal_port = None
     if portal and portal.get("host") == host:     # the portal (portal/): behind tailscale serve
-        from .portal.config import port_of
+        from .portal.config import key_kind, port_of
         portal_port = port_of(lab)
         users.append("lab-portal")
-        files["/home/lab-portal/.config/agentic-lab/agent-tokens.yaml"] = ("lab-portal", "600",
-            yaml.safe_dump({aid: tokens.get(f"portal:{aid}") for aid, a in lab.agents.items()
-                            if (a or {}).get("role") in ("worker", "manager")}))
+        gh = (portal.get("content") or {}).get("github")
+        tok = intake(f"service:github-{gh.lower()}", "github-token") if gh else None
+        if gh and tok is None:          # the pages' repository: none served until it's there
+            later.append(f"{gh}'s GitHub token, for the portal's pages "
+                         f"(lab secret request service:github-{gh.lower()} github-token)")
+        files["/home/lab-portal/.config/agentic-lab/github-token"] = (
+            "lab-portal", "600", (tok or "").strip() + "\n")
         keys = {}
-        for src in (portal.get("sources") or {}):
-            key = intake(f"service:portal-{src}", "api-key")
-            if key is None:             # optional: the gateway answers 'no key' for it
+        for src, conf in (portal.get("sources") or {}).items():
+            if (conf or {}).get("auth", "none") == "none":
+                continue
+            kind = key_kind(conf)
+            key = intake(f"service:portal-{src}", kind)
+            if key is None:             # optional: the gateway answers 'no key yet' for it
                 later.append(f"the portal's {src} key (lab secret request "
-                             f"service:portal-{src} api-key)")
+                             f"service:portal-{src} {kind})")
             else:
                 keys[src] = key.strip()
         files["/home/lab-portal/.config/agentic-lab/sources.yaml"] = (
