@@ -101,6 +101,7 @@ def cmd_worker_serve(args):
 
     from .worker.service import serve
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    quiet_http()
     names = [n for n in (args.name or "").split(",") if n]
     asyncio.run(serve(args.lab, args.agent, args.host, args.port, model=args.model,
                       names=names))
@@ -202,7 +203,7 @@ def cmd_intake_serve(args):
     intake = Intake(os.path.expanduser(args.state), verify={"claude-token": verify_claude_token,
                                                             "github-token": verify_github_token})
     server = uvicorn.Server(uvicorn.Config(app(intake, args.client), host=args.host,
-                                           port=args.port, log_level="info"))
+                                           port=args.port, log_level="info", access_log=False))
     if args.on_demand:              # lab-intake.path started it: stop when no code is open
         import asyncio
 
@@ -230,6 +231,7 @@ def cmd_broker_serve(args):
 
     from .broker.service import serve
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    quiet_http()
     asyncio.run(serve(args.lab, args.host, args.port))
     return 0
 
@@ -240,6 +242,7 @@ def cmd_manager_serve(args):
 
     from .manager.service import serve
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    quiet_http()
     asyncio.run(serve(args.lab, args.agent, host=args.host, port=args.port))
     return 0
 
@@ -561,6 +564,7 @@ def cmd_secretary_serve(args):
 
     from .secretary.service import serve
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    quiet_http()
     asyncio.run(serve(args.lab, args.host, args.port))
     return 0
 
@@ -706,6 +710,14 @@ def cmd_debug_session(args):
     from .debug import debug_session
     debug_session(args.lab, args.agent, session=args.session, new=args.new, ask=args.print)
     return 0
+
+
+def quiet_http():
+    """Every HTTP request a service makes (the secretary polls each worker every few
+    seconds) was a log line: tens of thousands a day in syslog and the journal. Only
+    warnings and errors from the HTTP client now."""
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def main(argv=None):

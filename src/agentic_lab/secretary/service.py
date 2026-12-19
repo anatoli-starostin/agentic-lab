@@ -2040,7 +2040,8 @@ async def serve(lab_path, host, port):
                                                may_check=lambda m, h: m is not None and (
                                                    m == h or bool((lab.humans.get(m) or {})
                                                                   .get("admin")))),
-                                           host=host, port=port, log_level="warning"))
+                                           host=host, port=port, log_level="warning",
+                                           access_log=False))
     log.info("secretary: watching %d worker(s), slack=%s, web UI on http://%s:%d/",
              len(workers.known()), sec.slack is not None, host, port)
     async def apply_watch():
@@ -2079,7 +2080,8 @@ async def serve(lab_path, host, port):
     if api_tokens:      # managers asking for their members (api.py, #132)
         from . import api as API
         api_server = _Quiet(uvicorn.Config(API.app(sec, api_tokens), host=host,
-                                           port=API.API_PORT, log_level="warning"))
+                                           port=API.API_PORT, log_level="warning",
+                                           access_log=False))
         tasks.append(asyncio.create_task(api_server.serve()))
         log.info("secretary: managers' API on http://%s:%d/", host, API.API_PORT)
     await server.serve()
