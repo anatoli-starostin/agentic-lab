@@ -20,7 +20,7 @@ TOOL_NAMES = ("list_workers", "submit_task", "my_tasks", "task_status", "task_re
               "post_file",
               "post_worker_file", "send_file_to_worker",
               "read_channel", "shared_vms", "power", "model", "auto_mode", "read_bible",
-              "propose_bible")
+              "propose_bible", "workspace")
 LAB_TOOLS = tuple(f"mcp__lab__{n}" for n in TOOL_NAMES)
 
 log = logging.getLogger("agentic_lab.manager")
@@ -596,9 +596,47 @@ def build(ctx):
             out += ("\nDownloaded: " + ", ".join(paths)) if paths else "\nNo files downloaded."
         return _text(out)
 
+    @tool("workspace", "Your git workspaces, for the repositories lab.yaml gives you. Use "
+          "them instead of cloning yourself. read: the repository's clone, fetched now "
+          "(read it without a checkout: git -C <clone> grep/show/log origin/main ...). "
+          "open: a worktree on a feature branch (new from main, or GitHub's branch of that "
+          "name), the only place to change files; reuse it for follow-ups on that branch. "
+          "Commit and push before your turn ends (a WIP commit is fine). close: remove a "
+          "worktree (refused while it has work not on GitHub, unless discard). list: what "
+          "you have. Worktrees of merged or closed pull requests are removed for you.",
+          {"type": "object", "properties": {
+              "action": {"type": "string", "enum": ["list", "read", "open", "close"]},
+              "repo": {"type": "string"}, "branch": {"type": "string"},
+              "discard": {"type": "boolean"}}})
+    async def workspace(args):
+        from .workspace import WorkspaceError
+        ws = getattr(ctx, "workspaces", None)
+        if ws is None:
+            return _err("you have no workspaces (lab.yaml)")
+        action, repo, branch = args.get("action") or "list", args.get("repo"), args.get("branch")
+        try:
+            if action == "list":
+                return _text(await ws.listing())
+            if action == "read":
+                path = await ws.sync(repo)
+                return _text(f"{repo}: {path} (a bare clone, fetched now). Read it with e.g. "
+                             f"git -C {path} grep -n <text> origin/main, git -C {path} show "
+                             f"origin/main:<path>, git -C {path} log origin/main.")
+            if action == "open":
+                path, notes = await ws.open(repo, branch, _conv_key(ctx))
+                return _text(f"{repo} {branch}: {path}" + (f" ({'; '.join(notes)})"
+                                                            if notes else "")
+                             + ". Yours for this turn. Commit and push before it ends.")
+            if action == "close":
+                return _text(await ws.close(repo, branch, _conv_key(ctx),
+                                            discard=bool(args.get("discard"))))
+            return _err("action: list, read, open or close")
+        except WorkspaceError as e:
+            return _err(e)
+
     return create_sdk_mcp_server("lab", tools=[
         list_workers, submit_task, my_tasks, task_status, task_result, cancel_task,
         note_to_task,
         pending_approvals, add_approval_note, post_file, post_worker_file,
         send_file_to_worker, read_channel, shared_vms, power, model, auto_mode, read_bible,
-        propose_bible])
+        propose_bible] + ([workspace] if getattr(ctx, "workspaces", None) else []))
