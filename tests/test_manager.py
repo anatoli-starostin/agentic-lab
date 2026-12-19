@@ -951,5 +951,9 @@ def test_quiet_http_runs():
     crashed at start."""
     import logging
     from agentic_lab.cli import quiet_http
+    import httpx2
     quiet_http()
     assert logging.getLogger("httpx").level == logging.WARNING
+    # the client the lab uses logs under its own name: that's the one that must be quiet
+    client_logger = httpx2._client.logger
+    assert not client_logger.isEnabledFor(logging.INFO)
