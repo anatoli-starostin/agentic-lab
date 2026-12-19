@@ -78,15 +78,19 @@ def test_read_open_hold_release_close(tmp_path, github, monkeypatch):
         assert "aren't on GitHub" in note and "order/readme" in note
         with pytest.raises(WS.WorkspaceError, match="push them first"):
             await ws.close("acme/notes", "order/readme", "C2")
-        again, notes = await ws.open("acme/notes", "order/readme", "C2")   # free now: reused
+        with pytest.raises(WS.WorkspaceError, match="belongs to another task"):
+            await ws.open("acme/notes", "order/readme", "C2")   # free, but C1's task
+        again, notes = await ws.open("acme/notes", "order/readme", "C2", resume=True)
         assert again == path and notes == []
         commit(path, "b.md")                        # pushed
         assert await ws.release("C2") is None
         assert "pushed" in await ws.listing()
         assert await ws.close("acme/notes", "order/readme", "C2") == "closed acme/notes order/readme"
         assert not os.path.exists(path) and ws.meta == {}
-        # an existing branch on GitHub is checked out from there
-        path, notes = await ws.open("acme/notes", "order/readme", "C3")
+        # a branch already on GitHub: someone's work, only with resume, from there
+        with pytest.raises(WS.WorkspaceError, match="already exists on GitHub"):
+            await ws.open("acme/notes", "order/readme", "C3")
+        path, notes = await ws.open("acme/notes", "order/readme", "C3", resume=True)
         assert notes == ["made from origin/order/readme"]
         assert os.path.isfile(f"{path}/b.md")
     asyncio.run(go())
@@ -180,3 +184,22 @@ def test_a_low_disk_is_said(tmp_path, github, monkeypatch):
     ws = make(tmp_path, github, min_free_gb=10**6)
     _, notes = asyncio.run(ws.open("acme/notes", "x", "C1"))
     assert any("GB free on this machine" in n for n in notes)
+
+
+def test_two_tasks_two_branches_side_by_side(tmp_path, github, monkeypatch):
+    for k, v in github.items():
+        monkeypatch.setenv(k, v)
+    ws = make(tmp_path, github)
+
+    async def go():
+        a, _ = await ws.open("acme/notes", "eugene-readme", "C-E", member="eugene")
+        b, _ = await ws.open("acme/notes", "forrest-configs", "C-F", member="forrest")
+        assert a != b
+        commit(a, "e.md", push=False)
+        assert not os.path.exists(os.path.join(b, "e.md"))     # their own files
+        commit(b, "f.md")
+        listing = await ws.listing()
+        assert "for eugene" in listing and "for forrest" in listing
+        again, _ = await ws.open("acme/notes", "eugene-readme", "C-E")   # its own: no resume
+        assert again == a
+    asyncio.run(go())

@@ -599,15 +599,17 @@ def build(ctx):
     @tool("workspace", "Your git workspaces, for the repositories lab.yaml gives you. Use "
           "them instead of cloning yourself. read: the repository's clone, fetched now "
           "(read it without a checkout: git -C <clone> grep/show/log origin/main ...). "
-          "open: a worktree on a feature branch (new from main, or GitHub's branch of that "
-          "name), the only place to change files; reuse it for follow-ups on that branch. "
+          "open: a worktree on a feature branch, the only place to change files. A new task "
+          "gets a new branch named after it (e.g. <your-name>/<issue>-<topic>), made from "
+          "main; to continue a branch another task started, or one already on GitHub (e.g. "
+          "a pull request's follow-up), open it with resume. "
           "Commit and push before your turn ends (a WIP commit is fine). close: remove a "
           "worktree (refused while it has work not on GitHub, unless discard). list: what "
           "you have. Worktrees of merged or closed pull requests are removed for you.",
           {"type": "object", "properties": {
               "action": {"type": "string", "enum": ["list", "read", "open", "close"]},
               "repo": {"type": "string"}, "branch": {"type": "string"},
-              "discard": {"type": "boolean"}}})
+              "discard": {"type": "boolean"}, "resume": {"type": "boolean"}}})
     async def workspace(args):
         from .workspace import WorkspaceError
         ws = getattr(ctx, "workspaces", None)
@@ -623,7 +625,9 @@ def build(ctx):
                              f"git -C {path} grep -n <text> origin/main, git -C {path} show "
                              f"origin/main:<path>, git -C {path} log origin/main.")
             if action == "open":
-                path, notes = await ws.open(repo, branch, _conv_key(ctx))
+                path, notes = await ws.open(repo, branch, _conv_key(ctx),
+                                            member=ctx.requester,
+                                            resume=bool(args.get("resume")))
                 return _text(f"{repo} {branch}: {path}" + (f" ({'; '.join(notes)})"
                                                             if notes else "")
                              + ". Yours for this turn. Commit and push before it ends.")

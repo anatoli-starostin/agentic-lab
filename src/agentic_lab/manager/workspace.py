@@ -13,6 +13,10 @@ by itself, kept bounded however long it runs and however many conversations it h
   by every turn on that branch (e.g. a pull request's follow-up).
 - **One conversation at a time per worktree**: it's held by the conversation whose turn
   opened it until that turn ends; another is told it's busy.
+- **A branch belongs to the task that started it**: the conversation (and member) that
+  made it are kept. Another conversation, or a branch that already exists on GitHub, is
+  refused unless it asks to continue that work: two tasks that happen to pick the same
+  name never mix.
 - **Removed by code, never with unpushed work**: once its pull request is merged or closed,
   or its branch is gone from GitHub, and everything in it is on GitHub. At the cap, the one
   unused longest goes, if it's pushed; if none can go, opening another is refused.
@@ -170,9 +174,11 @@ class Workspaces:
         self.meta.pop(path, None)
         self._save()
 
-    async def open(self, repo, branch, conv):
+    async def open(self, repo, branch, conv, member=None, resume=False):
         """A worktree on `branch` for conversation `conv` (made from GitHub's branch if it
-        exists, else from main), held by it until its turn ends. Returns (path, notes)."""
+        exists, else from main), held by it until its turn ends. A branch started by
+        another conversation, or found on GitHub, only with `resume`. Returns (path,
+        notes)."""
         repo = self._repo(repo)
         if not _branch_ok(branch) or branch in ("main", "master"):
             raise WorkspaceError("name a new or existing feature branch (letters, digits, "
@@ -185,11 +191,23 @@ class Workspaces:
                                      "conversations right now: try again after its turn")
             notes = []
             clone = await self.sync(repo)
-            if path not in self.meta or not os.path.isdir(path):
+            known = self.meta.get(path) if os.path.isdir(path) else None
+            if known and known.get("conv") not in (None, conv) and not resume:
+                raise WorkspaceError(
+                    f"{repo} {branch} belongs to another task (started in conversation "
+                    f"{known.get('conv')}, for {known.get('member') or 'someone'}). For a "
+                    "new task, choose a branch name of its own; to continue that work, "
+                    "open it with resume.")
+            if known is None or not os.path.isdir(path):
                 if len(self.meta) >= self.max:
                     await self._make_room()
                 code, _ = await self.git(["rev-parse", "--verify", f"origin/{branch}"],
                                          cwd=clone, env=self.env)
+                if code == 0 and not resume:
+                    raise WorkspaceError(
+                        f"{branch} already exists on GitHub in {repo}: someone's work. For "
+                        "a new task, choose a branch name of its own; to continue that "
+                        "branch, open it with resume.")
                 start = f"origin/{branch}" if code == 0 else "origin/main"
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 await self._g(["worktree", "add", "-B", branch, path, start], cwd=clone)
@@ -197,7 +215,9 @@ class Workspaces:
                     await self._g(["branch", "--set-upstream-to", f"origin/{branch}"],
                                   cwd=path)
                 notes.append(f"made from {start}")
-            self.meta[path] = {"repo": repo, "branch": branch, "used": self.clock()}
+            owner = {"conv": conv, "member": member} if known is None else {
+                "conv": known.get("conv"), "member": known.get("member")}
+            self.meta[path] = {"repo": repo, "branch": branch, "used": self.clock(), **owner}
             self._save()
             self.held[path] = conv
             free = self.free_gb()
@@ -254,7 +274,8 @@ class Workspaces:
             ago = int((self.clock() - (m.get("used") or 0)) // 60)
             state = "pushed" if await self.pushed(path) else "NOT all on GitHub"
             busy = f", in use by {self.held[path]}" if path in self.held else ""
-            rows.append(f"- {m['repo']} {m['branch']}: {path} (used {ago} min ago, "
+            who = f", for {m['member']}" if m.get("member") else ""
+            rows.append(f"- {m['repo']} {m['branch']}: {path} (used {ago} min ago{who}, "
                         f"{state}{busy})")
         clones = [f"- {r}: {self.clone_path(r)}" for r in self.repos
                   if os.path.isdir(self.clone_path(r))]
