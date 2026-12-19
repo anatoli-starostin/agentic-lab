@@ -96,6 +96,8 @@ _AGENT = {"role": (str, True), "human": (str, True), "host": (str, True),
           "github": ((str, dict), False),
           "turn_budget_min": (int, False),  # a manager's turns are cut off after this
           "keep_free_gb": (int, False),     # a worker prunes its caches below this (#45)
+          # a manager: git repositories it works in itself (manager/workspace.py)
+          "workspaces": (dict, False),
           # a manager: progress lines in small print, a long one folded with a Details
           # button (its Slack app needs interactivity: `lab slack-manifest <manager>`)
           "fold_progress": (bool, False),
@@ -513,6 +515,13 @@ def check(lab: Lab, today: dt.date | None = None):
             from ..manager import routines as RT
             for w, msg in RT.check_agent(a):
                 E(f"{where}.{w}", msg)
+        if "workspaces" in a:
+            if role != "manager":
+                E(where, "'workspaces' applies to managers only")
+            else:
+                from ..manager import workspace as WS
+                for w, msg in WS.check_config(a["workspaces"]):
+                    E(f"{where}.{w}", msg)
         if role != "worker" and "keep_free_gb" in a:
             E(where, "'keep_free_gb' applies to workers only")
         if isinstance(a.get("keep_free_gb"), int) and a["keep_free_gb"] < 0:

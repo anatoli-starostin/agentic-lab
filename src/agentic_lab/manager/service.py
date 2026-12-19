@@ -289,6 +289,7 @@ class Manager:
                                dm_member=(self.dm_member if self.dm_allowed() else None),
                                work_loop=(self.work_loop if self.controls_loops(
                                    requester, private) else None),
+                               workspaces=self.workspaces,
                                guest=self.is_guest(requester),
                                owner_name=(self.lab.humans.get(owner) or {}).get("name") or owner,
                                guest_name=(self.lab.humans.get(requester) or {}).get("name")
@@ -341,11 +342,28 @@ class Manager:
                 return f"Sorry, something went wrong on my side ({type(e).__name__})."
             finally:                    # idle counts from a turn's end (turns run to 5 min)
                 self.last_turn_at = _now()
+                await self._release_workspaces(conv)
             if ctx.guest and not private and reply and reply.strip() != SILENT:
                 conv.meanwhile = (conv.meanwhile + [f"you (to {ctx.guest_name}, a guest): "
                                                     f"{reply[:500]}"])[-MEANWHILE_MAX:]
                 self.state.save()
             return reply
+
+    workspaces = None   # its git workspaces (workspace.py), if lab.yaml gives it some
+
+    async def _release_workspaces(self, conv):
+        """The turn ended: its worktrees are free; unpushed changes are noted for the
+        conversation's next turn."""
+        if self.workspaces is None:
+            return
+        try:
+            note = await self.workspaces.release(conv.key)
+        except Exception:
+            log.exception("releasing the workspaces of %s failed", conv.key)
+            return
+        if note:
+            conv.lab_notes = (conv.lab_notes + [note])[-LAB_NOTES_MAX:]
+            self.state.save()
 
     async def _guest_thread(self, msg):
         """The thread before this message, as everyone sees it (first and last messages)."""
@@ -660,6 +678,14 @@ async def serve(lab_path, agent_id, host=None, port=None):
     if a.get("loops"):              # it works on its own, around the clock (routines.py)
         mgr.schedule = RT.Schedule(os.path.join(state_root, "loops.json"))
         scheduled = asyncio.create_task(RT.loop(a["loops"], mgr.work, mgr.schedule, stop))
+    cleaner = None
+    if a.get("workspaces"):         # its git workspaces, kept bounded (workspace.py)
+        from . import workspace as WS
+        gh_env = {k: v for k, v in env.items() if k in ("GIT_CONFIG_GLOBAL", "LAB_GITHUB_DIR",
+                                                       "GH_CONFIG_DIR", "PATH")}
+        mgr.workspaces = WS.Workspaces(workdir, a["workspaces"], env=gh_env,
+                                       pr_state=WS.gh_pr_state(gh_env))
+        cleaner = asyncio.create_task(WS.keep_clean(mgr.workspaces, stop))
     judging = None
     if broker is not None:          # its member's requests, by their permission bible (#133)
         from . import judge as J
@@ -675,6 +701,8 @@ async def serve(lab_path, agent_id, host=None, port=None):
     prober.cancel()
     if scheduled is not None:
         scheduled.cancel()
+    if cleaner is not None:
+        cleaner.cancel()
     if judging is not None:
         judging.cancel()
 

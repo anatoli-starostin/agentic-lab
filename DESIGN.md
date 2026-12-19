@@ -314,6 +314,13 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   - **a narrower token**: `github.accounts.<name>.login` names the bot account when the
     entry's name isn't it, so the same bot can have a second token (e.g. a fine-grained one
     limited to the repositories this manager may touch) without sharing another agent's.
+- **Git workspaces** (`workspaces: {repos, max, min_free_gb}`, `manager/workspace.py`), for
+  a manager that changes repositories itself, bounded however long it runs: one bare clone
+  per repository, shared by its conversations and read without a checkout; a worktree only
+  to change something, one per branch, held by one conversation's turn at a time and
+  reused for follow-ups; removed by code once its pull request is merged or closed (or its
+  branch is gone), never with work that isn't on GitHub; at most `max`, the oldest pushed
+  one making room; a turn that leaves unpushed changes gets a note at its next turn.
 
 ### 4.4 GitHub for agents
 
@@ -1067,6 +1074,7 @@ host, each agent its own user: `examples/single-vm/lab.yaml`).
 | 2026-12-09 | **Permission bibles** (#133): a manager decides its member's requests by the member's own exact rules, which only the member changes (approving its manager's proposal in Lab Approvals). Judged in an isolated Opus call, checked in code (quoted clause, scope), anything unsure goes to the member; switched on per member in lab.yaml. |
 | 2026-12-13 | **Bibles after a trial** (#133): the judge sees all the member's messages of the past day and the lab's facts (their machines, held shared VMs) and judges the clause, not the work; **auto mode** (decided by the bible alone, nobody waits; `auto` clauses); the lab's **default bible** in lab.yaml. |
 | 2026-12-19 | **A manager of the lab's own**: a seat without Slack decided by its `approver`, `instructions` for one manager, `loops` (it works on its own, around the clock, once its controller starts it) and `dm_members` (it may write to members, a few a day each). |
+| 2026-12-19 | **Managers' git workspaces**: one clone per repository, a worktree per branch held by one conversation at a time, removed by code when its pull request is done and never with unpushed work, capped. |
 
 ## 14. Open questions
 
