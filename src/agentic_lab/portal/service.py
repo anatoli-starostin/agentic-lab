@@ -62,6 +62,10 @@ def serve(lab_path, host="127.0.0.1", port=8790):
     stop = threading.Event()
     threading.Thread(target=content.loop, args=(stop,), daemon=True, name="portal-sync").start()
     try:
-        uvicorn.run(web, host=host, port=port, log_level="warning", access_log=False)
+        # proxy_headers off: tailscale serve sends X-Forwarded-For with the viewer's tailnet
+        # address, and uvicorn would make that the client (it trusts 127.0.0.1); the portal
+        # trusts Tailscale-User-Login only from 127.0.0.1, so every viewer was anonymous
+        uvicorn.run(web, host=host, port=port, log_level="warning", access_log=False,
+                    proxy_headers=False)
     finally:
         stop.set()
