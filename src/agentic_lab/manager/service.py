@@ -287,6 +287,8 @@ class Manager:
                                cancel_guard=lambda task_id: self.cancel_guard(conv, task_id),
                                secretary=getattr(self, "secretary", None),
                                dm_member=(self.dm_member if self.dm_allowed() else None),
+                               work_loop=(self.work_loop if self.controls_loops(
+                                   requester, private) else None),
                                guest=self.is_guest(requester),
                                owner_name=(self.lab.humans.get(owner) or {}).get("name") or owner,
                                guest_name=(self.lab.humans.get(requester) or {}).get("name")
@@ -477,6 +479,40 @@ class Manager:
             await self.post(conv, reply)
         return False
 
+    schedule = None     # its loops' Schedule (routines.py), if it has loops
+
+    def controls_loops(self, requester, private):
+        """Its controller, in their DM with it, may start and stop its loops."""
+        return (self.schedule is not None and private
+                and requester == RT.controller(self.lab, self.agent_id))
+
+    async def work_loop(self, action, by):
+        """`work_loop`: status, start or stop its loops. Said in the loops' channels."""
+        s = self.schedule
+        loops = (self.lab.agents.get(self.agent_id) or {}).get("loops") or []
+        if action in ("start", "stop"):
+            on = action == "start"
+            if s.on != on:
+                s.switch(on, by, time.time())
+                who = (self.lab.humans.get(by) or {}).get("name") or by
+                note = (f"{who} started my own work: from now on I work on my own, around "
+                        "the clock." if on else f"{who} stopped my own work: I work only "
+                        "when someone asks me, until it's started again.")
+                for ch in dict.fromkeys(r["channel"] for r in loops):
+                    await self.slack.post(ch, None, note)
+                events = getattr(self.brain, "events", None)
+                if events is not None:
+                    events.add("loop", f"{action} by {by}")
+        sw = s.data.get("_switch") or {}
+        when = (dt.datetime.fromtimestamp(sw["at"], dt.timezone.utc).strftime(
+            "%Y-%m-%d %H:%M UTC") if sw.get("at") else None)
+        state = ("ON" if s.on else "OFF") + (f" (switched by {sw.get('by')} at {when})"
+                                             if when else " (never started)")
+        busy = s.busy()
+        return (f"Your own work loop is {state}. "
+                + (f"A run is going on now: {', '.join(busy)}." if busy else "No run now.")
+                + (" A run going on finishes; no new one starts." if not s.on and busy else ""))
+
     def dm_allowed(self):
         """How many DMs a day it may send each member on its own (0: none)."""
         return int((self.lab.agents.get(self.agent_id) or {}).get("dm_members") or 0)
@@ -621,8 +657,8 @@ async def serve(lab_path, agent_id, host=None, port=None):
     mgr.dm_log = RT.DMLog(os.path.join(state_root, "dms.json"))
     scheduled = None
     if a.get("loops"):              # it works on its own, around the clock (routines.py)
-        scheduled = asyncio.create_task(RT.loop(
-            a["loops"], mgr.work, RT.Schedule(os.path.join(state_root, "loops.json")), stop))
+        mgr.schedule = RT.Schedule(os.path.join(state_root, "loops.json"))
+        scheduled = asyncio.create_task(RT.loop(a["loops"], mgr.work, mgr.schedule, stop))
     judging = None
     if broker is not None:          # its member's requests, by their permission bible (#133)
         from . import judge as J

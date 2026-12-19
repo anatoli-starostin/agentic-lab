@@ -9,7 +9,10 @@
   starts `pause_min` later; after a run that found nothing to do (it replied <idle>),
   `idle_min` later. What it says goes to `channel` (a Slack channel id), unless it has
   nothing to say (<silent>, <idle>). One run at a time per loop; when the next is due is
-  kept on disk, so a restart doesn't make it run early.
+  kept on disk, so a restart doesn't make it run early. The loops are OFF until its
+  controller starts them, in their DM with it (the `work_loop` tool, only there): the
+  member whose seat it runs on, or that seat's approver when the seat has no Slack. On
+  or off is kept on disk; each switch is said in the loops' channels.
 - `dm_members`: it may write to any member in a DM on its own (dm_member), at most this
   many a day to each. Their reply is a conversation like any other, which is told what
   it wrote.
@@ -127,14 +130,32 @@ class _JsonFile:
 
 
 class Schedule(_JsonFile):
-    """When each loop may run next (time.time()), on disk."""
+    """Whether its loops are on (off until its controller starts them), who switched them
+    and when, and when each may run next (time.time()); on disk, so a restart keeps it."""
+    running = None          # {loop name: its run going now} (the loop's, not on disk)
+
+    @property
+    def on(self):
+        return bool((self.data.get("_switch") or {}).get("on"))
+
+    def switch(self, on, by, now):
+        self.data["_switch"] = {"on": bool(on), "by": by, "at": now}
+        if on:                          # started: the first run at once
+            for k in [k for k in self.data if not k.startswith("_")]:
+                del self.data[k]
+        self.save()
 
     def due(self, loops, now):
+        if not self.on:
+            return []
         return [r for r in loops if now >= float(self.data.get(r["name"]) or 0)]
 
     def next_at(self, name, at):
         self.data[name] = at
         self.save()
+
+    def busy(self):
+        return [n for n, t in (self.running or {}).items() if not t.done()]
 
 
 class DMLog(_JsonFile):
@@ -152,8 +173,10 @@ class DMLog(_JsonFile):
 
 async def loop(loops, run, schedule, stop, clock=time.time, tick_s=TICK_S):
     """Run each loop when due: `run(loop)` is a coroutine returning True when the run found
-    nothing to do. One run at a time per loop; the next is due its pause after it ends."""
-    running = {}
+    nothing to do. One run at a time per loop; the next is due its pause after it ends.
+    Nothing runs while the loops are off (Schedule.switch); a run going on when they're
+    switched off finishes."""
+    running = schedule.running = {}
 
     async def one(r):
         idle = False
@@ -177,3 +200,9 @@ async def loop(loops, run, schedule, stop, clock=time.time, tick_s=TICK_S):
             pass
     for t in running.values():
         t.cancel()
+
+
+def controller(lab, agent_id):
+    """Who may start and stop a manager's loops: its member, or its seat's approver."""
+    human = (lab.agents.get(agent_id) or {}).get("human")
+    return (lab.humans.get(human) or {}).get("approver") or human

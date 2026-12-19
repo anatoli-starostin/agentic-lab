@@ -93,7 +93,11 @@ def test_it_works_on_and_on_resting_longer_when_theres_nothing_to_do(tmp_path):
         task = asyncio.create_task(RT.loop([WORK], run, sched, stop, clock=lambda: clock[0],
                                            tick_s=0.01))
         results.extend([False, True, False])
-        await step()                    # at once on a fresh start
+        await step(60)
+        assert started == []            # off until its controller starts it
+        clock[0] = 1000.0
+        sched.switch(True, "alice", clock[0])
+        await step()                    # at once when started
         await step(30)                  # a long run: never a second one meanwhile
         assert started == [1000.0]
         await step(0, free=True)        # it ends (did some work): 2 min pause
@@ -111,7 +115,31 @@ def test_it_works_on_and_on_resting_longer_when_theres_nothing_to_do(tmp_path):
         await task
     asyncio.run(go())
     again = RT.Schedule(str(tmp_path / "loops.json"))   # a restart doesn't run it early
-    assert again.due([WORK], clock[0]) == []
+    assert again.on and again.due([WORK], clock[0]) == []
+    again.switch(False, "alice", clock[0])
+    assert RT.Schedule(str(tmp_path / "loops.json")).due([WORK], clock[0] + 9e9) == []
+
+
+def test_only_its_controller_starts_and_stops_it_in_their_dm(tmp_path):
+    m, posts, _, _ = _keeper(tmp_path)
+    m.schedule = RT.Schedule(str(tmp_path / "loops.json"))
+    assert RT.controller(m.lab, "mgr-keeper") == "alice"        # the seat's approver
+    conv = m.state.conversation("D-ALICE", None)
+    assert m._ctx(conv, "alice", True).work_loop is not None
+    assert m._ctx(conv, "alice", False).work_loop is None       # not in a channel
+    m.lab.data["humans"]["bob"] = {"name": "Bob", "slack_user": "U-BOB"}
+    assert m._ctx(conv, "bob", True).work_loop is None          # nor anyone else
+    assert "OFF (never started)" in asyncio.run(m.work_loop("status", "alice"))
+    out = asyncio.run(m.work_loop("start", "alice"))
+    assert "ON (switched by alice" in out and m.schedule.on
+    assert posts[-1][0] == "C-KEEP" and "started my own work" in posts[-1][2]
+    asyncio.run(m.work_loop("start", "alice"))                  # already on: said once
+    assert len(posts) == 1
+    assert "OFF" in asyncio.run(m.work_loop("stop", "alice")) and not m.schedule.on
+    assert "stopped my own work" in posts[-1][2]
+    assert not RT.Schedule(str(tmp_path / "loops.json")).on     # kept on disk
+    m2, *_ = _keeper(tmp_path / "noloops")
+    assert m2._ctx(conv, "alice", True).work_loop is None       # no loops: no switch
 
 
 def _keeper(tmp_path, lab=None):
