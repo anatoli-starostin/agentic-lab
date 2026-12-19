@@ -364,6 +364,12 @@ def run_exec(store: RunStore, run_id, env=None, wrapper=job_wrapper,
         signal.signal(signal.SIGTERM, on_term)
         code = p.wait()
         st = store._status(run_id)
+        if not stopped and code == -signal.SIGTERM:
+            # A stop whose TERM reached the job before us: systemd signals the unit's
+            # processes one by one, so we may reap the job before our own TERM arrives.
+            # Treated as a plain exit, we'd leave at once and the job's other processes
+            # would be TERMed a second time.
+            stopped["at"] = _now()
         if stopped:
             # A stop: bwrap ends at the first TERM, but the job is still saving. If we ended
             # now, systemd would see the main process gone and TERM the rest of the unit
