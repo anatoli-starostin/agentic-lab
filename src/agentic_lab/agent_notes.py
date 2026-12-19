@@ -34,9 +34,56 @@ def keys_paragraph(names):
             "logs, results or messages; pass them to programs through the environment.")
 
 
+def portal_paragraph(lab):
+    """How to put a page or a dashboard on the lab's portal (lab.yaml `portal:`), from its
+    configuration, so it's never stale. "" when the lab has no portal."""
+    portal = lab.data.get("portal") or {}
+    if not portal.get("host"):
+        return ""
+    h = lab.hosts.get(portal["host"]) or {}
+    url = "https://" + (h.get("tailnet_name") or f"{portal['host']}.{lab.data.get('tailnet')}")
+    c = portal.get("content") or {}
+    repo, branch, path = c.get("repo", "?"), c.get("branch", "main"), c.get("path", "portal")
+    text = (f"\n\nThe lab's portal, {url} (tailnet only), is the team's landing page for web "
+            "pages and dashboards. When your member wants a page or a dashboard there: a "
+            f"page is a folder {path}/<name>/ in {repo} on {branch} (<name>: lowercase, digits, "
+            "'-'), with an index.html (plus whatever it needs: JavaScript, CSS, images) and a "
+            "page.yaml: title, description, owner (the member's lab id), and visibility: "
+            f"team (default) or owner. Open a pull request; once a member merges it, the page "
+            f"is live within a minute at {url}/p/<name>/. Keep pages small and self-contained: "
+            "no build step, nothing that changes often in git. Start from the folder's "
+            f"README and examples ({path}/README.md on {branch}), when there are any.")
+    sources = portal.get("sources") or {}
+    if sources:
+        parts = []
+        for name, src in sources.items():
+            kind = (src or {}).get("auth", "none")
+            if kind == "wandb":
+                parts.append(f"/gw/{name}/graphql: W&B's GraphQL API, POST {{\"query\": ...}} "
+                             "(queries only)")
+            elif kind == "s3":
+                where = f"{src.get('bucket')}/{(src.get('prefix') or '').lstrip('/')}"
+                parts.append(f"/gw/{name}/<key>: reads the object {where}<key>; "
+                             f"/gw/{name}/?list=<sub> lists the keys under {where}<sub> (JSON)")
+            else:
+                parts.append(f"/gw/{name}/<path>: GET {src.get('url')}/<path>")
+        text += (" A dashboard is such a page whose JavaScript fetches live data with "
+                 "fetch() from the portal's read-only gateway, on the same address, which adds "
+                 "the keys: " + "; ".join(parts) + ". Never put a key in a page. Refresh every "
+                 "30 to 60 seconds, not faster: every open tab asks on its own.")
+        s3 = [(n, x) for n, x in sources.items() if (x or {}).get("auth") == "s3"]
+        if s3:
+            n, x = s3[0]
+            where = f"{x.get('bucket')}/{(x.get('prefix') or '').lstrip('/')}"
+            text += (f" A dashboard's own data (numbers that change) goes to the bucket under "
+                     f"{where}<name>/, written with the member's bucket keys, never into git; "
+                     f"the page reads it from /gw/{n}/<name>/<file>.")
+    return text
+
+
 def instructions(lab, key_names=()):
-    """The text for the system prompt: member keys, then the lab's notes."""
-    text = keys_paragraph(key_names)
+    """The text for the system prompt: member keys, the portal, then the lab's notes."""
+    text = keys_paragraph(key_names) + portal_paragraph(lab)
     notes = (lab.data.get("agent_notes") or "").strip()
     if notes:
         text += ("\n\nNotes from this lab's admins (its conventions; they don't override how "
