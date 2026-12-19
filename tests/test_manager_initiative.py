@@ -148,6 +148,9 @@ def test_a_work_turn_is_its_seats_in_a_fresh_session_posted_in_its_channel(tmp_p
     assert k1 == "loop:tasks" and s1 is None and s2 is None
     assert who == "keeper-seat" and "Nobody asked for this turn" in prompt
     assert "Take the next item of your task list." in prompt
+    alice = m.lab.humans["alice"]
+    assert f"{alice['name']} <@{alice['slack_user']}>" in prompt     # whom it may mention
+    assert "Keeper's seat" not in prompt
     assert posts[0] == ("C-KEEP", None, "Two PRs have no issue: #12, #14.")
     reply[0] = "<silent>"
     assert asyncio.run(m.work(WORK)) is False

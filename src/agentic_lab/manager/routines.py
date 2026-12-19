@@ -91,8 +91,14 @@ def _pauses(r):
                   if isinstance(r.get("pause_min", 0), int) else None))
 
 
-def run_prompt(r, now=None):
+def run_prompt(r, now=None, members=()):
+    """`members`: [(name, slack user id)], whom it may @-mention in its channel."""
     now = now or dt.datetime.now(dt.timezone.utc)
+    who = ""
+    if members:
+        who = ("\nTo address members in your channel, mention them (they're notified; a "
+               "plain name isn't): " + ", ".join(f"{n} <@{u}>" for n, u in members) + ". "
+               "They answer by mentioning you, in a thread of your message.\n")
     return (f"[lab] Your own work (\"{r['name']}\"), {now:%Y-%m-%d %H:%M} UTC. Nobody asked "
             "for this turn: you work on your own, around the clock, as your instructions say. "
             "Your next turn like this starts a few minutes after this one ends, so do one "
@@ -100,7 +106,8 @@ def run_prompt(r, now=None):
             f"posted in your channel: say only what people should know. If there's nothing "
             f"worth saying, reply exactly <silent>; if there was nothing to do, reply exactly "
             f"{IDLE} (you then rest longer). Approvals in this turn are decided for your own "
-            "seat (its permission bible); what it doesn't settle isn't run.\n\n" + r["prompt"])
+            "seat (its permission bible); what it doesn't settle isn't run.\n" + who + "\n"
+            + r["prompt"])
 
 
 class _JsonFile:

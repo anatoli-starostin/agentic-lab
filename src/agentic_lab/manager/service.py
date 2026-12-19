@@ -467,7 +467,10 @@ class Manager:
         conv.session_id = None          # fresh each run: its memory carries what matters
         self.state.save()
         seat = self.lab.agents[self.agent_id].get("human")
-        reply = (await self._turn(conv, seat, False, RT.run_prompt(r)) or "").strip()
+        members = [((h or {}).get("name") or hid, h["slack_user"])
+                   for hid, h in self.lab.humans.items() if (h or {}).get("slack_user")]
+        reply = (await self._turn(conv, seat, False, RT.run_prompt(r, members=members))
+                 or "").strip()
         if reply == RT.IDLE:
             return True
         if reply and reply != SILENT:
