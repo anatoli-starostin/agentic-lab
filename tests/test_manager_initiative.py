@@ -176,3 +176,15 @@ def test_it_writes_to_members_a_few_times_a_day(tmp_path):
     m2, *_ = _keeper(tmp_path / "off", lab)
     assert m2._ctx(m2.state.conversation("C1", None), "alice", False).dm_member is None
     assert "may not DM" in asyncio.run(m2.dm_member("alice", "hi", "alice", "C1"))
+
+
+def test_a_second_token_of_the_same_bot_account():
+    lab = keeper_lab()
+    lab.data["github"]["accounts"]["keeper-bot"] = {"login": "flash-bot",
+                                                    "email": "flash@example.org"}
+    lab.data["agents"]["mgr-keeper"]["github"] = "keeper-bot"
+    assert errors(lab) == []
+    assert lab.github_login("keeper-bot") == "flash-bot"
+    assert lab.github_login("flash-bot") == "flash-bot"
+    lab.data["github"]["accounts"]["keeper-bot"]["login"] = "not a login!"
+    assert "login: a bot account's GitHub login" in " ".join(errors(lab))

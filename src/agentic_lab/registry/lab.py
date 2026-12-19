@@ -131,7 +131,10 @@ POOL_FIRST_PORT, POOL_MORE_PORTS = 8770, 8780   # the first member's worker, the
 # App (app_id; named by its slug, it appears as <slug>[bot]; its private key via the intake)
 _GH_ACCOUNT = {"email": (str, False),                       # default: its noreply address
                "expires": ((dt.date, type(None)), False),   # a bot account's token expiry
-               "app_id": (int, False), "installation_id": (int, False)}
+               "app_id": (int, False), "installation_id": (int, False),
+               # the bot's GitHub login, when the entry's name isn't it: a second token of
+               # the same bot account (e.g. limited to fewer repositories, for one agent)
+               "login": (str, False)}
 _REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/(?:\*|[A-Za-z0-9_.*-]+)$")
 _GH_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 _CRED = {"name": (str, True), "host": (str, True), "expires": ((dt.date, type(None)), True),
@@ -254,7 +257,9 @@ class Lab:
 
     def github_login(self, account):
         """How the identity appears on GitHub: an app as `<slug>[bot]`."""
-        return f"{account}[bot]" if self.github_is_app(account) else account
+        if self.github_is_app(account):
+            return f"{account}[bot]"
+        return (self.github_accounts.get(account) or {}).get("login") or account
 
     def github_email(self, account):
         """The commit email (its noreply address unless lab.yaml says; for an app,
@@ -546,6 +551,9 @@ def check(lab: Lab, today: dt.date | None = None):
                 E(where, "must be the bot's GitHub login (letters, digits, '-')")
             if not _fields(acc or {}, _GH_ACCOUNT, where, issues):
                 continue
+            if (acc or {}).get("login") is not None and (
+                    (acc or {}).get("app_id") or not _GH_LOGIN.match(acc["login"])):
+                E(where, "login: a bot account's GitHub login (not for a GitHub App)")
             exp = (acc or {}).get("expires")
             if isinstance(exp, dt.date):
                 left = (exp - today).days

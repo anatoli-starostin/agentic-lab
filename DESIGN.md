@@ -301,6 +301,9 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
     kept on disk, so a restart doesn't make it run early.
   - **`dm_members: N`**: it may write to any member in a DM (`dm_member`), at most N a day
     each; their DM conversation is told what it wrote, so a reply is understood.
+  - **a narrower token**: `github.accounts.<name>.login` names the bot account when the
+    entry's name isn't it, so the same bot can have a second token (e.g. a fine-grained one
+    limited to the repositories this manager may touch) without sharing another agent's.
 
 ### 4.4 GitHub for agents
 
