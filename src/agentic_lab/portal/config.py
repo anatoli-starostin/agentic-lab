@@ -8,6 +8,8 @@
         branch: main
         path: portal
         github: acme-bot           # an identity in github.accounts that can read it
+      clocks:                      # a world clock beside the cards (optional)
+      - {city: London, tz: Europe/London}
       links:                       # cards for pages that live elsewhere
       - {title: Lab dashboard, url: "http://…:8774", description: "..."}
       sources:                     # the gateway: read-only, the key added by the portal
@@ -34,7 +36,7 @@ def check(portal, hosts, github_accounts=None):
     out = []
     if not isinstance(portal, dict):
         return [("portal", "must be a mapping {host, port, content, links, sources}")]
-    for k in set(portal) - {"host", "port", "content", "links", "sources"}:
+    for k in set(portal) - {"host", "port", "content", "links", "sources", "clocks"}:
         out.append(("portal", f"unknown key {k!r}"))
     if portal.get("host") not in hosts:
         out.append(("portal.host", f"{portal.get('host')!r} is not in hosts"))
@@ -57,6 +59,15 @@ def check(portal, hosts, github_accounts=None):
         elif gh is not None and (github_accounts or {}).get(gh, {}).get("app_id"):
             out.append(("portal.content.github", "a bot account's token, not a GitHub App "
                                                  "(not supported here yet)"))
+    clocks = portal.get("clocks") or []
+    if not isinstance(clocks, list):
+        out.append(("portal.clocks", "a list of {city, tz}"))
+        clocks = []
+    for i, c in enumerate(clocks):
+        if not (isinstance(c, dict) and set(c) == {"city", "tz"}
+                and isinstance(c["city"], str) and _zone_ok(c["tz"])):
+            out.append((f"portal.clocks[{i}]", "{city, tz} with an IANA time zone, e.g. "
+                                               "{city: Tokyo, tz: Asia/Tokyo}"))
     links = portal.get("links") or []
     if not isinstance(links, list):
         out.append(("portal.links", "a list of {title, url, description}"))
@@ -90,6 +101,15 @@ def check(portal, hosts, github_accounts=None):
                 out.append((where, "an s3 source needs a prefix (the portal reads only under "
                                    "it, never the whole bucket)"))
     return out
+
+
+def _zone_ok(tz):
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        ZoneInfo(str(tz))
+        return isinstance(tz, str)
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
 
 
 def port_of(lab):

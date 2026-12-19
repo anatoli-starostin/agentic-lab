@@ -242,8 +242,17 @@ def landing_html(lab, pages, member, served):
              + (f" @ {e(served['commit'])}" if served.get("commit") else ""))
     if served.get("problem"):
         where += f' · <span class="warn">last fetch failed: {e(served["problem"])}</span>'
+    clocks = (lab.data.get("portal") or {}).get("clocks") or []
+    aside = ""
+    if clocks:      # times are the browser's, from each city's zone: always live, never stale
+        aside = ('<aside class="clocks" aria-label="World clock"><h2>World clock</h2>'
+                 + "".join(f'<div class="clock" data-tz="{e(c["tz"])}"><span class="city">'
+                           f'{e(c["city"])}</span><span class="time">--:--</span>'
+                           f'<span class="zone"></span></div>' for c in clocks)
+                 + "</aside>")
     return PAGE.format(lab=e(lab.name), who=e(f"Signed in as {who}") if who else "",
-                       cards=body, where=where)
+                       cards=body, where=where, aside=aside,
+                       layout="layout with-clocks" if clocks else "layout")
 
 
 def _card(title, desc, href, badge, meta, owner):
@@ -268,7 +277,16 @@ h1 {{ margin:0; font-size:24px; }} h1 span {{ color:var(--acc); }}
 .who, footer {{ color:var(--muted); font-size:13px; }}
 .bar {{ max-width:1100px; margin:0 auto; padding:8px 16px; }}
 input {{ width:100%; max-width:420px; padding:9px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font:inherit; }}
-main {{ max-width:1100px; margin:0 auto; padding:12px 16px 24px; display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; }}
+.layout {{ max-width:1100px; margin:0 auto; padding:12px 16px 24px; display:grid; gap:20px; }}
+@media (min-width:900px) {{ .with-clocks {{ grid-template-columns:minmax(0,1fr) 210px; }} }}
+main {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; align-content:start; }}
+.clocks {{ border:1px solid var(--line); border-radius:12px; background:var(--card); padding:14px 16px; align-self:start; }}
+@media (max-width:899px) {{ .clocks {{ order:-1; display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:4px 14px; }} .clocks h2 {{ grid-column:1/-1; }} }}
+.clocks h2 {{ margin:0 0 8px; font-size:13px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }}
+.clock {{ display:grid; grid-template-columns:1fr auto; align-items:baseline; padding:6px 0; border-top:1px solid var(--line); }}
+.clock:first-of-type {{ border-top:0; }}
+.city {{ font-size:14px; }} .time {{ font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; }}
+.zone {{ grid-column:1/-1; font-size:12px; color:var(--muted); }}
 .card {{ display:block; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--card); color:inherit; text-decoration:none; }}
 .card:hover {{ border-color:var(--acc); }}
 .t {{ font-weight:600; margin-bottom:6px; }} .d {{ color:var(--muted); font-size:14px; }}
@@ -279,11 +297,29 @@ footer {{ max-width:1100px; margin:0 auto; padding:0 16px 32px; }}
 </style></head><body>
 <header><h1>{lab} <span>portal</span></h1><div class="who">{who}</div></header>
 <div class="bar"><input id="q" type="search" placeholder="Search pages and dashboards" aria-label="Search"></div>
+<div class="{layout}">
 <main id="cards">
 {cards}
 </main>
+{aside}
+</div>
 <footer>Pages from {where}</footer>
 <script>
+function tick() {{
+  var now = new Date();
+  document.querySelectorAll('.clock').forEach(function (c) {{
+    try {{
+      var tz = c.dataset.tz;
+      c.querySelector('.time').textContent = new Intl.DateTimeFormat('en-GB',
+        {{ timeZone: tz, hour: '2-digit', minute: '2-digit' }}).format(now);
+      var day = new Intl.DateTimeFormat('en-GB', {{ timeZone: tz, weekday: 'short' }}).format(now);
+      var off = new Intl.DateTimeFormat('en-GB', {{ timeZone: tz, timeZoneName: 'shortOffset' }})
+        .formatToParts(now).filter(function (p) {{ return p.type === 'timeZoneName'; }});
+      c.querySelector('.zone').textContent = day + (off.length ? ' · ' + off[0].value : '');
+    }} catch (e) {{ c.querySelector('.time').textContent = '?'; }}
+  }});
+}}
+tick(); setInterval(tick, 15000);
 document.getElementById('q').addEventListener('input', function () {{
   var q = this.value.toLowerCase();
   document.querySelectorAll('.card').forEach(function (c) {{

@@ -253,3 +253,20 @@ def test_the_service_starts(tmp_path, repo, monkeypatch):
     monkeypatch.setattr(service, "serve", lambda *a: ran.setdefault("args", a))
     assert cli.main(["--lab", str(lab_path), "portal", "serve", "--port", "8790"]) == 0
     assert ran["args"] == (str(lab_path), "127.0.0.1", 8790)
+
+
+def test_a_world_clock_beside_the_cards(tmp_path, repo):
+    lab = portal_lab()
+    lab.data["portal"]["clocks"] = [{"city": "San Diego", "tz": "America/Los_Angeles"},
+                                    {"city": "Tel <Aviv>", "tz": "Asia/Jerusalem"}]
+    assert not [i for i in registry.check(lab) if i.level == "error"]
+    c = content_of(tmp_path, repo)
+    c.sync()
+    page = TestClient(A.app(c, lab), client=ME).get("/").text
+    assert 'data-tz="America/Los_Angeles"' in page and "San Diego" in page
+    assert "Tel &lt;Aviv&gt;" in page and 'class="layout with-clocks"' in page
+    no_clock = TestClient(A.app(c, portal_lab()), client=ME).get("/").text
+    assert '<aside class="clocks"' not in no_clock and 'class="layout"' in no_clock
+    lab.data["portal"]["clocks"] = [{"city": "Atlantis", "tz": "Ocean/Atlantis"}, "x"]
+    errs = " ".join(str(i) for i in registry.check(lab) if i.level == "error")
+    assert "portal.clocks[0]" in errs and "portal.clocks[1]" in errs
