@@ -56,9 +56,15 @@ def check_name(name):
 
 
 def receives(lab, aid):
-    """Does agent `aid` get its member's keys? Dedicated workers and managers only."""
+    """Does agent `aid` get its member's keys? Dedicated workers and managers; and a
+    shared one whose `human` is a seat of its own (a human with an `approver`, e.g. the
+    lab's own manager): those keys are the agent's, not one of the people it serves."""
     a = lab.agents.get(aid) or {}
-    return a.get("role") in ("worker", "manager") and a.get("access", "dedicated") == "dedicated"
+    if a.get("role") not in ("worker", "manager"):
+        return False
+    if a.get("access", "dedicated") == "dedicated":
+        return True
+    return bool((lab.humans.get(a.get("human")) or {}).get("approver"))
 
 
 def agents_of(lab, human):

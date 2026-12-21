@@ -284,3 +284,13 @@ def test_flat_channels_in_lab_yaml():
     assert errors(lab) == []
     lab.data["agents"]["worker-a"]["flat_channels"] = ["C0CS22ZRG6M"]
     assert "'flat_channels' applies to managers only" in " ".join(errors(lab))
+
+
+def test_its_own_seat_gives_it_keys_a_shared_agent_of_a_person_gets_none():
+    from agentic_lab import member_env as ME
+    lab = keeper_lab()
+    keys = {"keeper-seat": {"WANDB_API_KEY": "team"}, "alice": {"WANDB_API_KEY": "alice's"}}
+    assert ME.for_agent(lab, "mgr-keeper", keys.get) == {"WANDB_API_KEY": "team"}
+    assert "mgr-keeper" in ME.agents_of(lab, "keeper-seat")
+    lab.data["agents"]["mgr-keeper"]["human"] = "alice"      # shared, on a person's seat
+    assert ME.for_agent(lab, "mgr-keeper", keys.get) == {}
