@@ -102,7 +102,7 @@ class KV:
 
     def write(self, ns, by, sets=None, deletes=(), prefix=None, if_match=None):
         """Apply sets {key: value} and deletes [key] (and everything under `prefix`, if
-        given) together; the namespace's new version. `if_match` {key: version}: write only
+        given) together; the namespace's new version (an empty write changes nothing). `if_match` {key: version}: write only
         if each key is still at that version (0: it doesn't exist)."""
         check_ns(ns)
         sets, deletes = dict(sets or {}), list(deletes or ())
@@ -111,6 +111,9 @@ class KV:
         for k in [*sets, *deletes]:
             check_key(k)
         enc = {k: encode(v) for k, v in sets.items()}
+        if not enc and not deletes and prefix is None:     # nothing to do: nothing changes
+            with self._lock:
+                return self.version(ns)
         at = _now()
         with self._lock:
             db = self._db

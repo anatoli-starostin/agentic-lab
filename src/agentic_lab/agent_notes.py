@@ -59,7 +59,9 @@ def portal_paragraph(lab):
              "only what changed, deletes included; PUT /kv/<ns>/<key> with a JSON body "
              "(Content-Type: application/json) sets one, DELETE removes one, POST "
              "{\"set\": {...}, \"delete\": [...]} applies a batch together; writes are "
-             "for members from the browser and answer the namespace's new version.")
+             "for members from the browser and answer the namespace's new version. GET /whoami "
+             "tells a page who's viewing and whether they may write ({member, name, admin, "
+             "can_write}).")
     sources = portal.get("sources") or {}
     if sources:
         parts = []

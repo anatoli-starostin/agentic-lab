@@ -149,3 +149,15 @@ def test_survives_a_restart_and_is_copied_daily(tmp_path):
     assert len(files) == 2 and files[0] == "kv-2026-01-03.sqlite"
     copy = K.KV(str(folder / files[1]))
     assert copy.read("n")["items"][0]["value"] == {"v": 1}
+
+
+def test_whoami_and_an_empty_batch_changes_nothing(tmp_path):
+    _, c = store(tmp_path)
+    me = c.get("/whoami", headers=as_("alice@example.org")).json()
+    assert me["member"] == "alice" and me["can_write"] is True and me["name"]
+    assert c.get("/whoami").json() == {"member": None, "name": None, "admin": False,
+                                       "can_write": False}
+    c.put(f"{NS}/k", json=1, headers=alice())
+    assert c.post(NS, json={}, headers=alice()).json() == {"version": 1}
+    assert c.post(NS, json={"set": {}, "delete": []}, headers=alice()).json() == {"version": 1}
+    assert c.get(NS).json()["version"] == 1
