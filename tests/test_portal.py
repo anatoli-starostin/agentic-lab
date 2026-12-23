@@ -245,7 +245,7 @@ def test_the_service_starts(tmp_path, repo, monkeypatch):
     (cfg / "github-token").write_text("\n")
     (cfg / "sources.yaml").write_text(yaml.safe_dump(
         {"wandb": "k", "data": '{"access_key_id": "A", "secret_access_key": "S"}'}))
-    web, content = service.build(str(lab_path), config=str(cfg), state=str(tmp_path / "st"))
+    web, content, _kv = service.build(str(lab_path), config=str(cfg), state=str(tmp_path / "st"))
     content.sync()
     assert "LUT 48K sweep" in TestClient(web, client=ME).get("/").text
     assert service.keys_of((cfg / "sources.yaml").read_text())["data"]["access_key_id"] == "A"
@@ -290,3 +290,33 @@ def test_the_viewers_address_isnt_rewritten_by_x_forwarded_for(tmp_path, repo, m
         p, config=str(tmp_path / "cfg"), state=str(tmp_path / "st")))
     service.serve(str(lab_path), "127.0.0.1", 8790)
     assert got["proxy_headers"] is False and got["host"] == "127.0.0.1"
+
+
+def test_serve_starts_the_store_and_its_daily_copy(tmp_path, repo, monkeypatch):
+    """serve() itself, with uvicorn replaced: the store answers and the first copy is made."""
+    import sys
+    import time
+    import types
+    from agentic_lab.portal import service
+    data = portal_lab().data
+    data["portal"]["content"]["repo"] = f"file://{repo}"
+    lab_path = tmp_path / "lab.yaml"
+    lab_path.write_text(yaml.safe_dump(data))
+    build = service.build
+    monkeypatch.setattr(service, "build", lambda p: build(p, config=str(tmp_path / "cfg"),
+                                                          state=str(tmp_path / "st")))
+    seen = {}
+
+    def run(web, **kw):
+        c = TestClient(web, client=ME)
+        seen["put"] = c.put("/kv/n/k", json=1, headers=as_("alice@example.org")).json()
+        seen["get"] = c.get("/kv/n").json()["items"][0]["by"]
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=run))
+    service.serve(str(lab_path))
+    assert seen == {"put": {"version": 1}, "get": "alice"}
+    folder = tmp_path / "st" / "kv-backups"
+    for _ in range(50):
+        if folder.is_dir() and os.listdir(folder):
+            break
+        time.sleep(0.05)
+    assert [f for f in os.listdir(folder) if f.startswith("kv-")]

@@ -4,6 +4,17 @@
   GET  /p/<name>/<path>           a page's files, as on the branch
   GET|POST /gw/<source>/<path>    the gateway: read-only requests to a source, the source's
                                   key added here; for lab members only
+  /kv/<ns>[/<key>]                the key-value store (kv.py): anyone on the tailnet reads,
+                                  lab members write, signed with their portal login
+
+  GET    /kv/<ns>?prefix=<p>      the live keys under p, with values and who changed them when
+  GET    /kv/<ns>?since=<v>       only what changed after version v, deletes included
+  PUT    /kv/<ns>/<key>           set one key (the body: its JSON value); If-Match: <version>
+                                  writes only if the key is still at that version (0: absent)
+  DELETE /kv/<ns>/<key>           delete one key
+  DELETE /kv/<ns>?prefix=<p>      delete everything under p
+  POST   /kv/<ns>                 {"set": {key: value}, "delete": [key]}, applied together
+  Every write answers {"version": <the namespace's new version>}.
 
 Who's viewing comes from `tailscale serve` (Tailscale-User-Login), trusted only on
 requests from 127.0.0.1, where the portal listens.
@@ -27,9 +38,12 @@ import xml.etree.ElementTree as ET
 
 import httpx2
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
+
+from .kv import KVError
 
 AUTH_KINDS = ("wandb", "s3", "bearer", "none")
 GW_TIMEOUT_S = 30
@@ -129,9 +143,10 @@ def auth_header(kind, key):
 
 # ── the app ──────────────────────────────────────────────────────────────────
 
-def app(content, lab, sources=None, keys=None, transport=None):
+def app(content, lab, sources=None, keys=None, transport=None, kv=None):
     """`content`: portal.content.Content; `sources`: lab.yaml's {name: {...}}; `keys`:
-    {source: its key (a string; for s3 {access_key_id, secret_access_key})}."""
+    {source: its key (a string; for s3 {access_key_id, secret_access_key})}; `kv`:
+    portal.kv.KV, the store (None: /kv answers 503)."""
     sources, keys = sources or {}, keys or {}
     logins = {(h or {}).get("tailscale_login", "").lower(): hid
               for hid, h in lab.humans.items() if (h or {}).get("tailscale_login")}
@@ -216,11 +231,62 @@ def app(content, lab, sources=None, keys=None, transport=None):
                         headers={k: v for k, v in r.headers.items()
                                  if k.lower() in _PASS_HEADERS})
 
+    async def store(request: Request):
+        if kv is None:
+            return err("the portal has no store", 503)
+        ns, key = request.path_params["ns"], request.path_params.get("key")
+        q, method = request.query_params, request.method
+        try:
+            if method == "GET":
+                if key is not None:
+                    return err("read a key with GET /kv/<ns>?prefix=<key>", 405)
+                since = q.get("since")
+                return JSONResponse(await run_in_threadpool(
+                    kv.read, ns, q.get("prefix", ""),
+                    int(since) if since not in (None, "") else None))
+            member, _ = viewer(request)
+            if member is None:
+                return err("writing is for lab members (open the page through the portal)", 403)
+            origin = request.headers.get("origin")
+            if origin and urllib.parse.urlsplit(origin).netloc != request.headers.get("host"):
+                return err("writes only from the portal's own pages", 403)
+            if method in ("PUT", "POST") and not request.headers.get(
+                    "content-type", "").startswith("application/json"):
+                return err("send JSON (Content-Type: application/json)", 415)
+            body = await request.body()
+            if len(body) > 8 * 2**20:
+                return err("request too large", 413)
+            data = json.loads(body) if body else None
+            args = {}
+            if method == "PUT" and key is not None:
+                args["sets"] = {key: data}
+                if request.headers.get("if-match") not in (None, ""):
+                    args["if_match"] = {key: int(request.headers["if-match"].strip('" '))}
+            elif method == "DELETE" and key is not None:
+                args["deletes"] = [key]
+            elif method == "DELETE" and "prefix" in q:
+                args["prefix"] = q["prefix"]
+            elif method == "POST" and key is None:
+                if not isinstance(data, dict) or not isinstance(data.get("set", {}), dict) \
+                        or not isinstance(data.get("delete", []), list):
+                    return err('a batch is {"set": {key: value}, "delete": [key]}')
+                args = {"sets": data.get("set"), "deletes": data.get("delete")}
+            else:
+                return err("not a store request (see the portal's README)", 405)
+            v = await run_in_threadpool(lambda: kv.write(ns, member, **args))
+            return JSONResponse({"version": v})
+        except KVError as e:
+            return err(str(e), e.status)
+        except ValueError:
+            return err("not valid JSON or a number where one is needed")
+
     return Starlette(routes=[
         Route("/", landing),
         Route("/p/{name}", page),
         Route("/p/{name}/{path:path}", page),
         Route("/gw/{source}/{path:path}", gateway, methods=["GET", "POST"]),
+        Route("/kv/{ns}", store, methods=["GET", "POST", "DELETE"]),
+        Route("/kv/{ns}/{key:path}", store, methods=["GET", "PUT", "DELETE"]),
     ])
 
 
