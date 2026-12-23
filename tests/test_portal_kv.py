@@ -10,7 +10,7 @@ from agentic_lab.portal import kv as K
 
 from test_portal import ME, as_, portal_lab
 
-NS = "/kv/branch-map:deepspike-ml"
+NS = "/kv/branch-map:our-repo"
 JSON = {"Content-Type": "application/json"}
 
 

@@ -1,7 +1,7 @@
 """The portal's key-value store: small shared data for pages, in one SQLite file next to the
 portal's state.
 
-  namespace   a page's own space, e.g. `branch-map:deepspike-ml` (letters, digits, - _ . :)
+  namespace   a page's own space, e.g. `branch-map:our-repo` (letters, digits, - _ . :)
   key         a string of up to 255 characters (may contain /, for prefixes)
   value       any JSON, up to 64 KiB
   version     each namespace counts its writes; every entry keeps the version that last
@@ -42,7 +42,7 @@ class KVError(ValueError):
 def check_ns(ns):
     if not _NS.match(ns or ""):
         raise KVError("a namespace is letters, digits and - _ . : (up to 128), e.g. "
-                      "branch-map:deepspike-ml")
+                      "branch-map:our-repo")
 
 
 def check_key(key):
