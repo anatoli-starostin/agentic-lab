@@ -880,6 +880,14 @@ Tailscale login). Cards: its pages and lab.yaml's `links` (e.g. this web UI).
   api-key`, or `s3-key`), for lab members only, and only reads: `wandb` (GET, or a GraphQL
   query, never a mutation), `s3` (objects and listings under the source's `prefix` only,
   signed with Signature V4), `bearer`, `none`. A key is never in a page.
+- **A small shared store** for what pages themselves save (a map, a list, settings):
+  `/kv/<namespace>` on the same address, one SQLite file in the portal's state. Anyone on
+  the tailnet reads; members write from the browser, and every change keeps who made it
+  (the portal login, never the page) and when. Each namespace counts its writes, so a page
+  can ask only for what changed since the version it has, deletes included; a batch is
+  applied together; `If-Match` writes only over the version a page saw. Limits: keys up to
+  255 characters, values up to 64 KiB of JSON, 10,000 keys per namespace. The portal keeps a
+  daily copy for a week (`kv-backups/`); copying it off the machine is the lab's job.
 - `visibility: owner` keeps a page out of other members' lists and pages; inside a page's
   scripts it isn't a hard boundary (all pages share one address).
 

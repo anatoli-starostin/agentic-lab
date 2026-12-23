@@ -53,6 +53,13 @@ def portal_paragraph(lab):
             f"is live within a minute at {url}/p/<name>/. Keep pages small and self-contained: "
             "no build step, nothing that changes often in git. Start from the folder's "
             f"README and examples ({path}/README.md on {branch}), when there are any.")
+    text += (" What a page itself saves (a map, a list, settings people edit) goes to the "
+             "portal's store, /kv/<namespace> (e.g. /kv/<page>:<part>): GET ?prefix=<p> "
+             "reads keys with their values and who changed them when, GET ?since=<version> "
+             "only what changed, deletes included; PUT /kv/<ns>/<key> with a JSON body "
+             "(Content-Type: application/json) sets one, DELETE removes one, POST "
+             "{\"set\": {...}, \"delete\": [...]} applies a batch together; writes are "
+             "for members from the browser and answer the namespace's new version.")
     sources = portal.get("sources") or {}
     if sources:
         parts = []
