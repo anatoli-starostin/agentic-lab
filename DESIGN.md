@@ -888,6 +888,7 @@ Tailscale login). Cards: its pages and lab.yaml's `links` (e.g. this web UI).
   applied together; `If-Match` writes only over the version a page saw. Limits: keys up to
   255 characters, values up to 64 KiB of JSON, 10,000 keys per namespace. The portal keeps a
   daily copy for a week (`kv-backups/`); copying it off the machine is the lab's job.
+  `GET /whoami` tells a page who's viewing and whether they may write.
 - `visibility: owner` keeps a page out of other members' lists and pages; inside a page's
   scripts it isn't a hard boundary (all pages share one address).
 

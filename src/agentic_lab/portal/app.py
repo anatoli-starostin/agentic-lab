@@ -2,6 +2,8 @@
 
   GET  /                          the landing page: the branch's pages and lab.yaml's links
   GET  /p/<name>/<path>           a page's files, as on the branch
+  GET  /whoami                    who's viewing: {member, name, admin, can_write} (member and
+                                  name null when the viewer isn't a lab member)
   GET|POST /gw/<source>/<path>    the gateway: read-only requests to a source, the source's
                                   key added here; for lab members only
   /kv/<ns>[/<key>]                the key-value store (kv.py): anyone on the tailnet reads,
@@ -231,6 +233,13 @@ def app(content, lab, sources=None, keys=None, transport=None, kv=None):
                         headers={k: v for k, v in r.headers.items()
                                  if k.lower() in _PASS_HEADERS})
 
+    async def whoami(request: Request):
+        member, admin = viewer(request)
+        name = ((lab.humans.get(member) or {}).get("name") or member) if member else None
+        return JSONResponse({"member": member, "name": name, "admin": admin,
+                             "can_write": member is not None},
+                            headers={"Cache-Control": "no-store"})
+
     async def store(request: Request):
         if kv is None:
             return err("the portal has no store", 503)
@@ -282,6 +291,7 @@ def app(content, lab, sources=None, keys=None, transport=None, kv=None):
 
     return Starlette(routes=[
         Route("/", landing),
+        Route("/whoami", whoami),
         Route("/p/{name}", page),
         Route("/p/{name}/{path:path}", page),
         Route("/gw/{source}/{path:path}", gateway, methods=["GET", "POST"]),
