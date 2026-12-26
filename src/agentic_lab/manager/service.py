@@ -292,6 +292,9 @@ class Manager:
                                workspaces=self.workspaces,
                                guest=self.is_guest(requester),
                                owner_name=(self.lab.humans.get(owner) or {}).get("name") or owner,
+                               # a seat with an approver: its own bible, whoever asks
+                               bible_member=(owner if (self.lab.humans.get(owner) or {})
+                                             .get("approver") else requester),
                                guest_name=(self.lab.humans.get(requester) or {}).get("name")
                                or requester)
 

@@ -399,6 +399,19 @@ def build(ctx):
                 else "the worker gets it after its current step")
         return _text(f"noted on {args['task_id']}: {when}")
 
+    def _bible_member():
+        """Whose bible: the member's; on a seat with an approver, the seat's own (it decides
+        this manager's and its workers' requests, whoever they're for)."""
+        return getattr(ctx, "bible_member", None) or ctx.requester
+
+    def _seat_note():
+        who = _bible_member()
+        if who == ctx.requester:
+            return ""
+        return (f"\n\n(This is your own seat's bible, {who}'s: it decides your requests and "
+                "your workers', whoever the work is for. A change you propose goes to the "
+                "seat's approver.)")
+
     def _bible_refused():
         if getattr(ctx, "guest", False):
             return "a guest's conversation: the bible is the member's own business"
@@ -415,7 +428,7 @@ def build(ctx):
         if refused:
             return _err(refused)
         try:
-            b = await ctx.broker.bible(ctx.requester)
+            b = await ctx.broker.bible(_bible_member())
         except WorkerError as e:
             return _err(e)
         on = ("" if b.get("on") else " Permission bibles aren't switched on for them in "
@@ -427,16 +440,17 @@ def build(ctx):
                    "to it" if b.get("version") else
                    "version 0: the member hasn't approved one of their own")
             return _text(f"The lab's default permission bible ({how}; a change you propose "
-                         f"becomes their own next version):{on}\n\n{b.get('text')}")
+                         f"becomes their own next version):{on}\n\n{b.get('text')}"
+                         + _seat_note())
         back = ("\n\nThe lab also has a default bible (lab.yaml). If the member wants to go "
                 "back to it (\"the lab's default bible\"), call propose_bible with default: "
                 "true and no text; it goes to them to approve like any change, and read_bible "
                 "shows it once in force." if b.get("lab_default") else "")
         if not b.get("version"):
             return _text("No permission bible yet (version 0): the member decides every "
-                         "request themselves." + on + back)
+                         "request themselves." + on + back + _seat_note())
         return _text(f"Permission bible v{b['version']}, approved by {b.get('approved_by')} "
-                     f"at {b.get('at')}:{on}\n\n{b.get('text')}" + back)
+                     f"at {b.get('at')}:{on}\n\n{b.get('text')}" + back + _seat_note())
 
     @tool("propose_bible", "Propose a new version of the member's permission bible, when "
           "they ask you to change it: `text` is the WHOLE new bible (not just the change), "
@@ -460,7 +474,7 @@ def build(ctx):
         try:
             if not args.get("text") and not args.get("default"):
                 return _err("give `text` (the whole new bible) or `default`: true")
-            r = await ctx.broker.propose_bible(ctx.requester, args.get("text") or "",
+            r = await ctx.broker.propose_bible(_bible_member(), args.get("text") or "",
                                                args.get("why"),
                                                **({"default": True} if args.get("default")
                                                   else {}))
