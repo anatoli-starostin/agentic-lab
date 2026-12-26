@@ -477,6 +477,38 @@ def _machines(state):
             + "</table></section>")
 
 
+def _disks(state):
+    """Each machine's disk (its latest scan, while it's up): how full, and whose files fill
+    it; then each member's total over the machines (secretary/disks.py)."""
+    from . import disks as DK
+    rows = state.get("disks") or []
+    if not rows:
+        return ""
+    pct = state.get("disk_alert_pct") or DK.DEFAULT_PCT
+    out = []
+    for r in rows:
+        level = "bad" if r["pct"] >= pct else "warn" if r["pct"] >= pct - DK.STEP else "ok"
+        split = ", ".join(f"{e(x['name'])} {e(DK.gb(x['bytes']))}" for x in r["by"])
+        if r.get("unmeasured"):
+            split += (f" <span class='muted'>(not measured: "
+                      f"{e(', '.join(r['unmeasured']))})</span>")
+        out.append(f"<tr><td><b>{e(r['host'])}</b><div class='muted small'>measured "
+                   f"{e(ago(r['at']))}</div></td><td><span class='{level}'>{r['pct']:.0f}%"
+                   f"</span><div class='muted small'>{e(DK.gb(r['used']))} of "
+                   f"{e(DK.gb(r['total']))}</div></td><td class='small'>{split}</td></tr>")
+    ms = state.get("disk_members") or {}
+    mrows = "".join(
+        f"<tr><td><b>{e(m['name'])}</b></td><td>{e(DK.gb(m['bytes']))}</td>"
+        f"<td class='small'>{e(', '.join(f'{h} {DK.gb(n)}' for h, n in m['hosts'].items()))}"
+        "</td></tr>" for m in ms.values())
+    return (f"<section class='wide'><h2>Disks <span class='muted small'>machines that are on; "
+            f"at {pct}% or more it's announced</span></h2><table class='machines'><tr>"
+            "<th>Machine</th><th>Full</th><th>By member</th></tr>" + "".join(out) + "</table>"
+            + (f"<h2 style='margin-top:14px'>Disk use by member</h2><table><tr><th>Member</th>"
+               f"<th>Total</th><th>Where</th></tr>{mrows}</table>" if mrows else "")
+            + "</section>")
+
+
 def _pools(state):
     """The shared VMs (secretary/pool.py): each one's pool, power, and whose it is now."""
     rows = state.get("pools") or []
@@ -553,7 +585,7 @@ def render(state):
             f"{' (UNREVIEWED)' if ap.get('unreviewed') else ''}"
             f" · framework {str(ap.get('framework_commit'))[:7]}" if ap.get("config_commit") else "")
         # what runs where first, then the work, what waits for a human, and usage last
-        body = ("<main>" + _machines(state) + _pools(state) + _workers(state)
+        body = ("<main>" + _machines(state) + _disks(state) + _pools(state) + _workers(state)
                 + _approvals(state) +
                 _accounts(state) + "</main>")
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>{e(title)}</title>"
