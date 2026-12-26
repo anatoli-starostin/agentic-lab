@@ -12,6 +12,7 @@ import subprocess
 
 import httpx2
 
+from .. import disk as _disk
 from ..manager.workers import WorkerError, Workers
 
 
@@ -116,13 +117,13 @@ async def collect(lab, workers: Workers, broker=None, local_units=None, managers
                        "access": a.get("access")}
     if own is not None:
         sec_id, own_usage = own
-        agents[sec_id].update(up=True, usage=own_usage.load())
+        agents[sec_id].update(up=True, usage=own_usage.load(), disk=_disk.read())
     async def one_manager(m, token):
         try:
             st = await manager_status(lab, m, token, connect_timeout=CONNECT_S)
             agents[m].update(up=True, usage=st.get("usage"), github=st.get("github") or {},
                              applied=st.get("applied"), activity=st.get("activity"),
-                             model=st.get("model"))
+                             model=st.get("model"), disk=st.get("disk"))
         except (httpx2.HTTPError, ValueError) as e:
             agents[m].update(up=False, error=str(e))
 
@@ -136,6 +137,7 @@ async def collect(lab, workers: Workers, broker=None, local_units=None, managers
                              github=h.get("github") or {}, applied=h.get("applied"),
                              activity=h.get("activity"), pool=h.get("pool"),
                              usage=h.get("usage"), disk_free_gb=h.get("disk_free_gb"),
+                             disk=h.get("disk"),
                              model=h.get("model"),
                              recent=[task_summary(t) for t in (tasks or [])[-RECENT:]][::-1])
         except WorkerError as e:

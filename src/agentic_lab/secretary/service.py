@@ -45,6 +45,7 @@ from . import starts as ST
 from .. import models as MD
 from . import power as P
 from . import visibility as V
+from . import disks as DK
 from .status import check_seat, collect, keep_readings, manager_status
 from .web import app, own_entries, timeout_text
 import datetime as dt
@@ -1755,6 +1756,7 @@ async def serve(lab_path, host, port):
 
     idle = P.IdleWatch(os.path.expanduser(f"{STATE}/idle.json"))     # kept across restarts
     catch = CU.CatchUp(os.path.expanduser(f"{STATE}/catch-up.json"))  # missed deploys (#61)
+    disk_alerts = DK.Alerts(os.path.expanduser(f"{STATE}/disk-alerts.json"))
     sec_host = lab.agents[sec_id].get("host")
     hosts_power = {}
     down_noted = {}                 # host -> the day its agents being down was announced
@@ -1932,6 +1934,14 @@ async def serve(lab_path, host, port):
                 new["pools"] = PL.table(lab, sec.pool.read(), {
                     h: v.get("state") for h, v in hosts_power.items() if v.get("state")})
                 OV.annotate(new, lab, sec_host, prev)    # one status for all views
+                new["disks"] = DK.table(lab, new)       # how full, and whose files
+                new["disk_alert_pct"] = DK.threshold(lab)
+                new["disk_members"] = DK.members(lab, new["disks"])
+                for text in disk_alerts.check(new["disks"], new["disk_alert_pct"]):
+                    try:
+                        await sec.announce(text)
+                    except Exception:
+                        log.exception("announcing a full disk failed")
                 latest["state"] = new
                 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(snapshot_path))
                 with os.fdopen(fd, "w") as f:
@@ -2013,7 +2023,8 @@ async def serve(lab_path, host, port):
             prev = latest["state"]
             new = keep_readings(await collect(
                 lab, workers, broker, units, managers, own=(sec_id, usage)), prev)
-            for key in ("hosts", "pools", "models"):    # this round's: kept as they were
+            for key in ("hosts", "pools", "models", "disks", "disk_alert_pct",
+                        "disk_members"):        # this round's: kept as they were
                 if (prev or {}).get(key) is not None:
                     new[key] = prev[key]
             OV.annotate(new, lab, sec_host, prev)

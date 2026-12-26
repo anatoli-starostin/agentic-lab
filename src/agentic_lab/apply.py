@@ -345,6 +345,13 @@ install -m 644 /opt/agentic-lab/src/deploy/worker/lab-keep-awake.service \
 systemctl daemon-reload
 systemctl enable --now lab-keep-awake.timer >/dev/null 2>&1
 /opt/agentic-lab/src/deploy/worker/lab-keep-awake.sh
+
+say "disk scan (how full the disk is, and whose home folders fill it)"
+install -m 644 /opt/agentic-lab/src/deploy/worker/lab-disk.service \
+    /opt/agentic-lab/src/deploy/worker/lab-disk.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now lab-disk.timer >/dev/null 2>&1
+systemctl start --no-block lab-disk.service >/dev/null 2>&1 || true
 """
 
 

@@ -25,6 +25,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from .. import disk as _disk
 from ..configrepo import applied_versions
 
 
@@ -49,6 +50,7 @@ def app(token, usage, events, check=None, github=None, activity=None, now=None, 
                              "events": events.read(since=dt.timedelta(hours=hours), limit=2000),
                              "github": github() if github is not None else {},
                              "applied": applied_versions(),       # missed deploys (#61)
+                             "disk": _disk.read(),                # its machine's disk
                              "activity": activity() if activity is not None else None,
                              **({"model": model.report()} if model is not None else {}),
                              # only when asked (the live view): processes cost a `ps`

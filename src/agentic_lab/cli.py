@@ -283,6 +283,12 @@ def cmd_manager_ask(args):
     return 0
 
 
+def cmd_disk_scan(args):
+    from . import disk
+    disk.write(disk.scan(args.homes), args.out)
+    return 0
+
+
 def cmd_doctor(args):
     from .doctor import report, run
     text, failed = report(run(args.lab, host=args.host))
@@ -910,6 +916,12 @@ def main(argv=None):
     lg.add_argument("agent")
     lg.add_argument("--hours", type=float, default=24)
     lg.set_defaults(fn=cmd_logs)
+
+    ds = sub.add_parser("disk-scan", help="measure this host's disk and its home folders "
+                        "(root, every 15 min: lab-disk.timer)")
+    ds.add_argument("--homes", default="/home")
+    ds.add_argument("--out", default="/var/lib/agentic-lab/disk.json")
+    ds.set_defaults(fn=cmd_disk_scan)
 
     dr = sub.add_parser("doctor", help="check this host against lab.yaml (run with sudo)")
     dr.add_argument("--host", help="which lab.yaml host this is (default: detect)")

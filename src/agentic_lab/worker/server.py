@@ -26,6 +26,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
+from .. import disk as _disk
 from . import runs as R
 from . import tasks as T
 
@@ -448,6 +449,7 @@ def default_health(agent_id, store):
     return {"agent": agent_id, "host": platform.node(), "tasks": counts, "gpu": gpu,
             "gpus": gpus, "gpu_processes": procs, "disk_free_gb": round(disk.free / 1e9, 1),
             "keep_awake": keep_awake(),
+            "disk": _disk.read(),       # the whole disk, and whose files fill it (disk.py)
             # when its latest task started or ended: the secretary checks a worker's queue
             # only every few minutes, and a short task between two looks still counts
             "activity": {"last_turn_at": last}}

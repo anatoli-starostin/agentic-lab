@@ -62,6 +62,8 @@ _TOP = {"lab": (str, True), "tailnet": (str, False), "trust_tailnet": (bool, Fal
         "agent_notes": (str, False),
         # a host that missed a deploy is brought up to date when it's back (#61)
         "auto_catch_up": (bool, False),
+        # a machine's disk this full (percent) is announced, with whose files fill it
+        "disk_alert_pct": (int, False),
         # what members see of each other's work: "private" (default) or "team" (#62)
         "visibility": (str, False),
         # shared VMs' workers, described once per pool (hosts with pool: get them)
@@ -424,6 +426,10 @@ def check(lab: Lab, today: dt.date | None = None):
         except BB.BibleError as e:
             E("default_bible", str(e))
 
+    pct = lab.data.get("disk_alert_pct")
+    if pct is not None and (isinstance(pct, bool) or not isinstance(pct, int)
+                            or not 1 <= pct <= 100):
+        E("disk_alert_pct", "a percentage from 1 to 100 (default 80)")
     if lab.data.get("visibility", "private") not in ("private", "team"):
         E("visibility", "must be private (the default: members see the lab, not each "
                         "other's work) or team (members see each other's work too)")

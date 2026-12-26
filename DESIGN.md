@@ -143,6 +143,15 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   it's there the machine is busy, and the web UI shows who keeps it awake. A root timer
   (`lab-keep-awake.timer`) lists these files every minute in `/var/lib/agentic-lab/`, since
   homes are private.
+- **Disks** (`disk.py`, `secretary/disks.py`): a root timer (`lab-disk.timer`, every 15 min,
+  lowest CPU and I/O priority) measures the disk that holds `/home` and each home folder
+  (`du`) into `/var/lib/agentic-lab/disk.json`; workers and managers report it with their
+  status, so a machine is seen while it's on. The web UI shows each machine's disk, whose
+  files fill it (a worker's or manager's Linux user counts for its member, a member's own
+  user for them, the lab's services and everything outside the homes as "system") and each
+  member's total. A machine at `disk_alert_pct` (default 80) or more is announced in the
+  `announcements` channel with that split; again at 5 points more or after a day, and once
+  when it's back 5 points under.
 - **Notices**: daily, credentials and GitHub bot tokens expiring within 14 days; lab-wide
   notices go to an optional `announcements` channel.
 - **Powering on answers at once** (#134, `secretary/starts.py`): the start is sent without

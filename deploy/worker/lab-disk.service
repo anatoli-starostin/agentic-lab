@@ -1,0 +1,9 @@
+[Unit]
+Description=Agentic Lab: how full the disk is, and whose home folders fill it
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agentic-lab/venv/bin/lab disk-scan
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=3600
