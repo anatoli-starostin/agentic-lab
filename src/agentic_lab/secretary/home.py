@@ -149,6 +149,29 @@ def _machines(state):
     return [_section("*Machines*\n" + "\n".join(rows))] if rows else []
 
 
+def _disks(state, human_id):
+    """Each machine's disk (while it's on): how full, and how much of it is the person's
+    (secretary/disks.py); then their total."""
+    from . import disks as DK
+    rows = state.get("disks") or []
+    if not rows:
+        return []
+    pct = state.get("disk_alert_pct") or DK.DEFAULT_PCT
+    lines = []
+    for r in rows:
+        mine = next((x["bytes"] for x in r["by"] if x["who"] == human_id), 0)
+        top = ", ".join(f"{x['name']} {DK.gb(x['bytes'])}" for x in r["by"][:3])
+        lines.append(("⚠ " if r["pct"] >= pct else "")
+                     + f"{r['host']}  ·  *{r['pct']:.0f}%* full ({DK.gb(r['used'])} of "
+                     + f"{DK.gb(r['total'])})"
+                     + (f"  ·  *yours {DK.gb(mine)}*" if mine else "")
+                     + f"\n      _{top}_")
+    me = (state.get("disk_members") or {}).get(human_id)
+    total = f"\nYour files: *{DK.gb(me['bytes'])}* in all." if me else ""
+    return [_section(f"*Disks* (machines that are on; {pct}% or more is announced)\n"
+                     + "\n".join(lines) + total)]
+
+
 def _shared_vms(state, human_id):
     """The shared VMs (secretary/pool.py): whose each is, the person's own marked."""
     rows = state.get("pools") or []
@@ -180,6 +203,7 @@ def view(state, human_id, dashboard_url, admin=False):
         *_workers(state, human_id),
         *_approvals(state, human_id),
         *([{"type": "divider"}] + _machines(state) if _machines(state) else []),
+        *_disks(state, human_id),
         *_shared_vms(state, human_id),
         {"type": "divider"},
         {"type": "actions", "elements": [

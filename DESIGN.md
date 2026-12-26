@@ -151,7 +151,8 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   user for them, the lab's services and everything outside the homes as "system") and each
   member's total. A machine at `disk_alert_pct` (default 80) or more is announced in the
   `announcements` channel with that split; again at 5 points more or after a day, and once
-  when it's back 5 points under.
+  when it's back 5 points under. The secretary's Slack Home tab lists the same disks, with
+  the viewer's share of each and their total.
 - **Notices**: daily, credentials and GitHub bot tokens expiring within 14 days; lab-wide
   notices go to an optional `announcements` channel.
 - **Powering on answers at once** (#134, `secretary/starts.py`): the start is sent without
