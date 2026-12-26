@@ -588,6 +588,17 @@ class Broker:
                         out.setdefault(m, {})[name[:-5]] = b
         return out
 
+    def bible_member(self, req):
+        """Whose bible decides `req` (None: no bible may): the member's own agent, theirs;
+        an agent on a seat with an approver (a shared manager's own seat and its worker),
+        that seat's, whoever the task is for: it's that agent's rules, not the member's."""
+        owner = (self.agents.get(req.agent) or {}).get("human")
+        if owner == req.human:
+            return req.human
+        if owner and (self.humans.get(owner) or {}).get("approver"):
+            return owner
+        return None
+
     def bible_on(self, member):
         """Is `member`'s manager allowed to decide by their bible (lab.yaml)?"""
         return bool((self.humans.get(member) or {}).get("permission_bible"))
@@ -596,9 +607,10 @@ class Broker:
         """Whether a new request goes to its manager's judgement before its member (#133):
         their bible is switched on and not empty, and no limit says it's the member's.
         None: asked at once, as without a bible."""
-        if req.tool == BIBLE_TOOL or not req.manager or not self.bible_on(req.human):
+        who = self.bible_member(req) or req.human
+        if req.tool == BIBLE_TOOL or not req.manager or not self.bible_on(who):
             return None
-        b = self.bible(req.manager, req.human)
+        b = self.bible(req.manager, who)
         if not b["text"].strip():
             return None
         why = self.beyond_bibles(req)
@@ -612,8 +624,7 @@ class Broker:
     def beyond_bibles(self, req):
         """Why no bible may decide `req` (None if one may): limits in code, whatever a
         bible says."""
-        a = self.agents.get(req.agent) or {}
-        if a.get("human") != req.human:
+        if self.bible_member(req) is None:
             return "it's for an agent that isn't the member's own"
         if TRUNCATED in req.detail:
             return "it's too long to show in full"
@@ -628,13 +639,14 @@ class Broker:
         for r in self._waiting():
             j = r.judge or {}
             if j.get("manager") == manager:
-                b = self.bible(manager, r.human)
+                who = self.bible_member(r) or r.human
+                b = self.bible(manager, who)
                 out.append({**{k: r.view()[k] for k in ("id", "agent", "task_id", "human",
                                                           "tool", "detail", "violations",
                                                           "options", "about", "created")},
                             "bible": {"version": b["version"], "text": b["text"],
                                       "default": bool(b.get("default"))},
-                            "facts": {"auto": self.auto_of(r.human)},
+                            "facts": {"auto": self.auto_of(who)},
                             "now": _iso(now())})
         return out
 
@@ -653,7 +665,8 @@ class Broker:
                 return req
             self._judging.discard(rid)
             req.judge = {**j, "answer": _answer_record(answer)}   # as it came, whatever next
-            b = self.bible(manager, req.human)
+            who = self.bible_member(req) or req.human
+            b = self.bible(manager, who)
             decision = str((answer or {}).get("decision") or "ask").lower()
             reason = str((answer or {}).get("reason") or "").strip()[:500]
             clause, problem = None, None
@@ -676,12 +689,13 @@ class Broker:
                 elif len(quote) < 8 or quote.lower() not in " ".join(
                         clause["text"].split()).lower():
                     problem = f"its quote isn't the words of clause {clause['n']}"
-                elif clause.get("auto") and not self.auto_of(req.human):
+                elif clause.get("auto") and not self.auto_of(who):
                     problem = (f"clause {clause['n']} applies only in auto mode, and it's "
                                "off")
             if problem:
-                self._ask_member(req, f"{manager} didn't decide it by your bible: {problem}",
-                                 problem)
+                whose = "your" if who == req.human else f"{who}'s"
+                self._ask_member(req, f"{manager} didn't decide it by {whose} bible: "
+                                      f"{problem}", problem)
                 notify = req
             else:
                 notify = self._apply_judgement(req, manager, decision, clause, b["version"],
@@ -698,7 +712,7 @@ class Broker:
             req.state = DECIDED
             req.decision = {"action": "deny", "by": f"manager:{manager}", "at": _iso(t),
                             "note": f"Denied by {manager} under clause {clause['n']} of "
-                                    f"{req.human}'s permission bible"
+                                    f"{self.bible_member(req) or req.human}'s permission bible"
                                     + (f": {reason}" if reason else "."), "bible": record}
             self._save(req)
             return req
@@ -746,7 +760,7 @@ class Broker:
         timeout = self.timeout_for(req.human)[0]
         if req.expires and timeout:
             req.expires = _iso(t + dt.timedelta(seconds=int(timeout)))
-        auto = self.auto_of(req.human)
+        auto = self.auto_of(self.bible_member(req) or req.human)
         if auto:                # auto mode: not waiting for them; closed now, agent told why
             req.state = DECIDED
             req.decision = {"action": "auto", "by": None, "at": _iso(t), "note": None,

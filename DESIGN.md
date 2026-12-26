@@ -290,7 +290,11 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   - **its own seat**: a `humans` entry for a Claude account that has no Slack, with an
     `approver` (a member): its approval requests and bible proposals go to the approver's
     DM, who decides them for it. Its own permission bible (and auto mode) decides what it
-    may do on its own, so nothing waits on anyone.
+    may do on its own, so nothing waits on anyone. That bible also decides for its seat's
+    workers, and for work a member asked it for: the requests are the member's (they're
+    asked when the bible doesn't settle one and the seat isn't in auto mode), but the rules
+    are the seat's (a member's bible covers only their own agents). Its `read_bible` and
+    `propose_bible` are the seat's, whoever it's talking to; the approver approves changes.
   - **`instructions`**: the admins' words for it alone, added to its system prompt after
     the lab's `agent_notes` (which they never widen).
   - **`loops`**: it works on its own, around the clock, nobody asking (e.g. through a task
