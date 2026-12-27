@@ -8,7 +8,7 @@
   e.g. "take the next item of your task list and work on it". When a run ends the next
   starts `pause_min` later; after a run that found nothing to do (it replied <idle>),
   `idle_min` later. What it says goes to `channel` (a Slack channel id), unless it has
-  nothing to say (<silent>, <idle>). One run at a time per loop; when the next is due is
+  nothing to say (<silent>, <idle>, even with words of its own around them). One run at a time per loop; when the next is due is
   kept on disk, so a restart doesn't make it run early. The loops are OFF until its
   controller starts them, in their DM with it (the `work_loop` tool, only there): the
   member whose seat it runs on, or that seat's approver when the seat has no Slack. On
@@ -28,6 +28,7 @@ import time
 log = logging.getLogger("agentic_lab.manager")
 
 IDLE = "<idle>"         # a loop's run found nothing to do: the longer pause
+SILENT = "<silent>"     # it did something, nothing worth posting (slackio.SILENT)
 MAX_INSTRUCTIONS = 8000  # characters: it's in every one of its sessions' system prompt
 MAX_DM = 3000           # characters of one DM
 TICK_S = 30
@@ -98,6 +99,17 @@ def _pauses(r):
                   if isinstance(r.get("pause_min", 0), int) else None))
 
 
+def quiet(reply):
+    """IDLE or SILENT when a run's reply says it has nothing to post, else None. A reply
+    that starts or ends with the marker counts too ("Nothing new since 20:07. <idle>"):
+    the words around it are its own reasoning, not news for the channel."""
+    text = (reply or "").strip()
+    for marker in (IDLE, SILENT):
+        if text == marker or text.startswith(marker) or text.endswith(marker):
+            return marker
+    return None
+
+
 def run_prompt(r, now=None, members=()):
     """`members`: [(name, slack user id)], whom it may @-mention in its channel."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -111,8 +123,9 @@ def run_prompt(r, now=None, members=()):
             "Your next turn like this starts a few minutes after this one ends, so do one "
             "meaningful step and leave the list in order for the next. What you reply is "
             f"posted in your channel: say only what people should know. If there's nothing "
-            f"worth saying, reply exactly <silent>; if there was nothing to do, reply exactly "
-            f"{IDLE} (you then rest longer). Approvals in this turn are decided for your own "
+            f"worth saying, reply {SILENT} alone; if there was nothing to do, reply {IDLE} "
+            f"alone (you then rest longer). Never explain a {SILENT} or {IDLE}: a reply with "
+            "either of them in it isn't posted at all. Approvals in this turn are decided for your own "
             "seat (its permission bible); what it doesn't settle isn't run.\n" + who + "\n"
             + r["prompt"])
 
