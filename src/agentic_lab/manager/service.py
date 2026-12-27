@@ -494,9 +494,10 @@ class Manager:
                    for hid, h in self.lab.humans.items() if (h or {}).get("slack_user")]
         reply = (await self._turn(conv, seat, False, RT.run_prompt(r, members=members))
                  or "").strip()
-        if reply == RT.IDLE:
+        q = RT.quiet(reply)
+        if q == RT.IDLE:
             return True
-        if reply and reply != SILENT:
+        if reply and q is None:
             await self.post(conv, reply)
         return False
 

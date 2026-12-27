@@ -185,6 +185,13 @@ def test_a_work_turn_is_its_seats_in_a_fresh_session_posted_in_its_channel(tmp_p
     reply[0] = "<idle>"
     assert asyncio.run(m.work(WORK)) is True
     assert len(posts) == 2
+    # words of its own around a marker: still not posted (DeepKeep, 2026-12-27)
+    reply[0] = "Nothing new since my 20:07 check.\n\n<idle>"
+    assert asyncio.run(m.work(WORK)) is True
+    reply[0] = "<silent> (I only updated the state branch)"
+    assert asyncio.run(m.work(WORK)) is False
+    assert len(posts) == 2
+    assert "Never explain" in turns[-1][3]
 
 
 def test_it_writes_to_members_a_few_times_a_day(tmp_path):
