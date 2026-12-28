@@ -98,8 +98,9 @@ def test_both_dashboards_show_it_on_top():
     v = SG.view(LAB, {"at": NOW.isoformat(), "bytes": 15 * TB, "objects": 1200,
                       "by": {"alice": 15 * TB}})
     page = web.render(state_with(v))
-    assert page.index("<h2>Storage") < page.index("<main>") + 40       # the first card
-    assert "85% used</b> · 15.0 TB of 17.6 TB" in page and "Alice 15.0 TB" in page
+    glance = page[page.index("class='glance'"):page.index("class='cols'")]
+    assert "href='#storage'" in glance and "85%" in glance              # on top: a tile
+    assert "85% used</b> · 15.0 TB of 17.6 TB" in page and "Alice</span><b>15.0 TB" in page
     assert "var(--warning)" in page and "1,200 objects" in page
     blocks = home.view(state_with(v), "alice", "http://d")["blocks"]
     assert "*Storage*" in blocks[2]["text"]["text"]                      # under the header
@@ -108,7 +109,7 @@ def test_both_dashboards_show_it_on_top():
     assert "Couldn't measure it: HTTP Error 403" in web.render(state_with(failed))
     assert "couldn't measure it" in home.view(state_with(failed), "alice",
                                               "http://d")["blocks"][2]["text"]["text"]
-    assert "Storage" not in web.render(state_with(None))
+    assert "<h2>Storage" not in web.render(state_with(None))
     assert "*Storage*" not in json.dumps(home.view(state_with(None), "alice", "http://d"))
 
 
