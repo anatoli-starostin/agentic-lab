@@ -29,9 +29,6 @@ Gateway sources (lab.yaml `portal.sources`), by `auth`:
   none    GET only
 """
 import base64
-import datetime as dt
-import hashlib
-import hmac
 import html
 import json
 import re
@@ -45,6 +42,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from ..s3 import sigv4_headers
 from .kv import KVError
 
 AUTH_KINDS = ("wandb", "s3", "bearer", "none")
@@ -70,35 +68,7 @@ def read_only(kind, method, path, body):
     return f"only reads through the portal ({method} isn't one here)"
 
 
-# ── S3 Signature V4 (GET only) ───────────────────────────────────────────────
-
-def _hmac(key, msg):
-    return hmac.new(key, msg.encode(), hashlib.sha256).digest()
-
-
-def sigv4_headers(url, region, access_key, secret_key, now=None, service="s3"):
-    """Headers that sign a GET of `url` (AWS Signature Version 4, empty payload)."""
-    now = now or dt.datetime.now(dt.timezone.utc)
-    amz_date, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
-    u = urllib.parse.urlsplit(url)
-    payload = hashlib.sha256(b"").hexdigest()
-    query = "&".join(f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(v, safe='-_.~')}"
-                     for k, v in sorted(urllib.parse.parse_qsl(u.query, keep_blank_values=True)))
-    headers = {"host": u.netloc, "x-amz-content-sha256": payload, "x-amz-date": amz_date}
-    signed = ";".join(sorted(headers))
-    canonical = "\n".join(["GET", u.path or "/", query,
-                           "".join(f"{k}:{headers[k]}\n" for k in sorted(headers)), signed,
-                           payload])
-    scope = f"{day}/{region}/{service}/aws4_request"
-    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope,
-                         hashlib.sha256(canonical.encode()).hexdigest()])
-    key = _hmac(_hmac(_hmac(_hmac(("AWS4" + secret_key).encode(), day), region), service),
-                "aws4_request")
-    sig = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
-    return {"x-amz-content-sha256": payload, "x-amz-date": amz_date,
-            "Authorization": f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
-                             f"SignedHeaders={signed}, Signature={sig}"}
-
+# ── S3 (GET only; the signing is shared with the secretary: agentic_lab/s3.py) ───
 
 def s3_request(src, key_pair, path, query):
     """(url, headers) for a read under the source's bucket and prefix, or raises

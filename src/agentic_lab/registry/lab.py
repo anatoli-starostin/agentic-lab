@@ -73,7 +73,9 @@ _TOP = {"lab": (str, True), "tailnet": (str, False), "trust_tailnet": (bool, Fal
         # the permission bible of a member who hasn't approved one of their own (#133)
         "default_bible": (str, False),
         # the lab's portal: pages and dashboards on the tailnet (portal/)
-        "portal": (dict, False)}
+        "portal": (dict, False),
+        # the lab's bucket against its quota, on the dashboards (secretary/storage.py)
+        "storage": (dict, False)}
 _HUMAN = {"name": (str, False), "slack_user": (str, False), "channels": (list, False),
           "admin": (bool, False),           # may see every agent's log in the web UI
           # how the web UI recognises them (tailscale whois): their own agents' logs
@@ -417,6 +419,10 @@ def check(lab: Lab, today: dt.date | None = None):
     if "portal" in lab.data:
         from ..portal.config import check as check_portal
         for where, msg in check_portal(lab.data["portal"], lab.hosts, lab.github_accounts):
+            E(where, msg)
+    if "storage" in lab.data:
+        from ..secretary.storage import check as check_storage
+        for where, msg in check_storage(lab.data["storage"]):
             E(where, msg)
     if "default_bible" in lab.data:
         from ..policy import bible as BB

@@ -47,6 +47,7 @@ from .. import models as MD
 from . import power as P
 from . import visibility as V
 from . import disks as DK
+from . import storage as SG
 from .status import check_seat, collect, keep_readings, manager_status
 from .web import app, own_entries, timeout_text
 import datetime as dt
@@ -1790,6 +1791,8 @@ async def serve(lab_path, host, port):
     idle = P.IdleWatch(os.path.expanduser(f"{STATE}/idle.json"))     # kept across restarts
     catch = CU.CatchUp(os.path.expanduser(f"{STATE}/catch-up.json"))  # missed deploys (#61)
     disk_alerts = DK.Alerts(os.path.expanduser(f"{STATE}/disk-alerts.json"))
+    bucket = SG.Reading(os.path.expanduser(f"{STATE}/storage.json"))    # kept across restarts
+    bucket_error = {"text": None}
     sec_host = lab.agents[sec_id].get("host")
     hosts_power = {}
     down_noted = {}                 # host -> the day its agents being down was announced
@@ -1970,6 +1973,7 @@ async def serve(lab_path, host, port):
                 new["disks"] = DK.table(lab, new)       # how full, and whose files
                 new["disk_alert_pct"] = DK.threshold(lab)
                 new["disk_members"] = DK.members(lab, new["disks"])
+                new["storage"] = SG.view(lab, bucket.data, bucket_error["text"])
                 if sec.disk_seen is not None:       # kept while a machine is off
                     sec.disk_seen.update(new["disks"])
                 for text in disk_alerts.check(new["disks"], new["disk_alert_pct"]):
@@ -2059,7 +2063,7 @@ async def serve(lab_path, host, port):
             new = keep_readings(await collect(
                 lab, workers, broker, units, managers, own=(sec_id, usage)), prev)
             for key in ("hosts", "pools", "models", "disks", "disk_alert_pct",
-                        "disk_members"):        # this round's: kept as they were
+                        "disk_members", "storage"):        # this round's: kept as they were
                 if (prev or {}).get(key) is not None:
                     new[key] = prev[key]
             OV.annotate(new, lab, sec_host, prev)
@@ -2115,8 +2119,27 @@ async def serve(lab_path, host, port):
             except asyncio.TimeoutError:
                 pass
 
+    async def storage_loop():
+        """The lab's bucket against its quota (storage.py): measured every hour in the
+        background (listing it takes a minute), when lab.yaml has `storage:`; after a
+        failure, tried again in 5 minutes."""
+        while not stop.is_set():
+            cfg = SG.config(lab)
+            if cfg is not None and bucket.due():
+                try:
+                    key = sec.intake.load(f"service:{cfg['key']}", "s3-key")
+                    bucket.save(await asyncio.to_thread(SG.measure, cfg, key))
+                    bucket_error["text"] = None
+                except Exception as e:
+                    bucket_error["text"] = str(e)[:200]
+                    log.warning("measuring the bucket failed: %s", bucket_error["text"])
+            try:
+                await asyncio.wait_for(stop.wait(), 300)    # measured once it's due
+            except asyncio.TimeoutError:
+                pass
+
     tasks = [asyncio.create_task(collector()), asyncio.create_task(notice_loop()),
-             asyncio.create_task(onboarding_loop()),
+             asyncio.create_task(onboarding_loop()), asyncio.create_task(storage_loop()),
              asyncio.create_task(probe_loop(usage, seat, stop)),
              asyncio.create_task(apply_watch())]
     GH.env_for(lab, sec_id, root=GH.SERVICE_ROOT)   # its GitHub identity's git setup, if any
