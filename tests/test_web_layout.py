@@ -57,16 +57,31 @@ STATE = {
 }
 
 
-def test_the_page_starts_with_machines_and_ends_with_usage():
+def test_the_page_starts_with_a_glance_then_the_work_then_what_waits_for_a_human():
     page = web.render(STATE)
-    order = [page.index(x) for x in ("Machines and agents", "worker-a <span",
-                                     "Approvals", "Claude usage")]
+    order = [page.index(x) for x in ("class='glance'", "<h2>Workers", "<h2>Machines and agents",
+                                     "<h2>Approvals", "<h2>Claude usage")]
     assert order == sorted(order)
+
+
+def test_every_block_folds_with_its_gist_in_the_summary():
+    page = web.render(STATE)
+    for cid in ("workers", "machines", "approvals", "usage"):
+        assert f"<details class='card' id='{cid}' data-fold" in page
+    assert "<details class='card' id='machines' data-fold>" in page   # starts folded
+    assert "<details class='sub' id='w-worker-a' data-fold open>" in page  # busy: open
+    assert f"script-src '{web.FOLD_HASH}'" in web.HEADERS["Content-Security-Policy"]
+    import base64, hashlib
+    script = page[page.index("<script>") + 8:page.index("</script>")]
+    assert web.FOLD_HASH == "sha256-" + base64.b64encode(
+        hashlib.sha256(script.encode()).digest()).decode()      # the policy lets it run
+    assert "<a class='tile' href='#workers'>" in page
 
 
 def test_each_machine_lists_its_agents_with_their_status():
     page = web.render(STATE)
-    machines = page[page.index("Machines and agents"):page.index("worker-a <span")]
+    machines = page[page.index("<h2>Machines and agents"):page.index("<h2>Shared VMs")
+                    if "<h2>Shared VMs" in page else page.index("<h2>Approvals")]
     assert machines.index("gpu-a") < machines.index("/logs/worker-a") < machines.index("gpu-b")
     assert "tasks: 1 running, 1 waiting, 1 queued" in machines
     assert "busy: follows 2 tasks" in machines and "idle stop 60 min" in machines
@@ -80,7 +95,7 @@ def test_a_stopped_workers_host_is_not_called_down():
 
 def test_tasks_show_what_their_state_means_and_their_whole_instruction():
     page = web.render(STATE)
-    assert "busy: 1 running, 1 waiting, 1 queued" in page
+    assert "+2 more (1 running, 1 waiting, 1 queued)" in page
     assert "running for 14 min" in page and "latest: step 300/500 (2 min ago)" in page
     assert "waiting since 2 h ago" in page and "check-in" in page and "runs r-abc" in page
     assert "healthy at step 3940" in page
@@ -100,9 +115,9 @@ def test_a_grant_given_several_times_is_one_row_with_its_latest_expiry():
 
 def test_accounts_without_readings_share_one_line():
     page = web.render(STATE)
-    usage = page[page.index("Claude usage"):]
+    usage = page[page.index("<h2>Claude usage"):]
     assert "No readings yet for Bob" in usage and "Shared" in usage
-    assert usage.count("<div class='ahead'>") == 1      # only Alice has a card
+    assert usage.count("id='acct-") == 1      # only Alice has a card
 
 
 def test_another_members_tasks_stay_hidden():

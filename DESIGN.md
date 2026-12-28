@@ -839,6 +839,16 @@ admin's choice; the guide never invents them.
 Served by the secretary on the tailnet (`:8774`), refreshed every 20 s. **Monitoring only**:
 permissions are answered in Slack (§7).
 
+**Layout**: a row of figures at the top (busy workers, pending approvals, machines on, free
+shared VMs, the bucket, the fullest disk, the highest Claude usage; each opens its block),
+then the work and where it runs (workers, machines, shared VMs, disks) beside what waits for
+a human and usage (approvals, Claude usage, storage); one column on a narrow screen. Every
+block **folds** (`<details>`): folded, its summary line keeps the gist (counts, the task a
+worker is on, mini meters). So do each worker (open while it has unfinished tasks), its
+finished tasks, each Claude seat, grants, timeouts and bibles. The viewer's choices are
+kept in their browser across refreshes by one small inline script, allowed by its hash in
+the page's Content-Security-Policy (nothing else runs); without it, the blocks still fold.
+
 - **Claude usage, by account** (each member's seat): the 5-hour and weekly windows (the
   freshest reading of any agent on that seat, with *as of when* and *from which agent*), and
   today's tokens split by agent. Percentages come from a **probe**: each agent's service

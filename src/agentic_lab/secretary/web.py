@@ -17,7 +17,9 @@ Every reading shows when it was taken and which agent reported it. No external a
     POST /approvals/revoke/{rid}   the viewer takes back what one of their requests granted
 """
 import asyncio
+import base64
 import datetime as dt
+import hashlib
 import html
 
 from starlette.applications import Starlette
@@ -29,11 +31,11 @@ CSS = """
 :root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--muted:#6b7280;--line:#e3e6eb;--ok:#1f8a4c;
 --warn:#b7791f;--bad:#c53030;--bar:#3b82f6;--barbg:#e5e7eb;
 --meter:#2a78d6;--good:#0ca30c;--warning:#b7791f;--critical:#d03b3b;
---c1:#2a78d6;--c2:#eb6834;--c3:#1baf7a;--c4:#eda100;--c5:#e87ba4;--c6:#008300}
+--hover:#f1f3f6;--c1:#2a78d6;--c2:#eb6834;--c3:#1baf7a;--c4:#eda100;--c5:#e87ba4;--c6:#008300}
 @media (prefers-color-scheme:dark){:root{--bg:#12151b;--card:#1a1f27;--fg:#e6e9ef;
 --muted:#9aa3b2;--line:#2a313c;--ok:#48bb78;--warn:#ecc94b;--bad:#fc8181;--bar:#60a5fa;
 --barbg:#2a313c;--meter:#3987e5;--warning:#fab219;
---c1:#3987e5;--c2:#d95926;--c3:#199e70;--c4:#c98500;--c5:#d55181;--c6:#008300}}
+--hover:#202631;--c1:#3987e5;--c2:#d95926;--c3:#199e70;--c4:#c98500;--c5:#d55181;--c6:#008300}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
 font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
 header{padding:18px 24px;border-bottom:1px solid var(--line);display:flex;
@@ -66,6 +68,58 @@ font-size:12px}code{font-size:12px;word-break:break-all}
 padding:3px 10px;border-radius:6px;border:1px solid var(--line);background:var(--card);
 color:var(--fg);cursor:pointer}.check button:hover{border-color:var(--meter)}
 section.wide{grid-column:1/-1}
+main.dash{display:block;max-width:1560px;margin:0 auto;padding:16px 24px 32px}
+header .hbtn{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+header .hbtn button{font:12px system-ui,sans-serif;padding:4px 10px;border-radius:6px;
+border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+header .hbtn button:hover{border-color:var(--meter)}
+.jsonly{display:none!important}.js .jsonly{display:inline-block!important}
+.glance{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+margin-bottom:16px}
+.tile{display:flex;flex-direction:column;gap:2px;padding:10px 12px;background:var(--card);
+border:1px solid var(--line);border-radius:10px;text-decoration:none;min-width:0}
+.tile:hover{border-color:var(--meter)}
+.tile .tl{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.tile .tv{font-size:20px;font-weight:650;line-height:1.2}
+.tile .ts{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;
+text-overflow:ellipsis}
+.cols{display:grid;gap:16px;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);
+align-items:start}
+.col{display:flex;flex-direction:column;gap:16px;min-width:0}
+details.card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+min-width:0}
+details.card>summary,details.sub>summary{display:flex;align-items:baseline;gap:6px 10px;
+flex-wrap:wrap;cursor:pointer;list-style:none}
+details.card>summary::-webkit-details-marker,details.sub>summary::-webkit-details-marker{
+display:none}
+details.card>summary{padding:14px 16px;border-radius:12px}
+details.card>summary:hover,details.sub>summary:hover{background:var(--hover)}
+details.card[open]>summary{border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
+details.card>summary h2{margin:0;font-size:15px}
+details.card>.cbody{padding:12px 16px 16px;overflow-x:auto}
+.chev{flex:none;width:0;height:0;border:5px solid transparent;border-left:7px solid
+var(--muted);border-right:0;transition:transform .15s;align-self:center}
+details[open]>summary>.chev{transform:rotate(90deg)}
+.csum{color:var(--muted);font-size:13px;min-width:0}.csum b{color:var(--fg)}
+.csum b.ok{color:var(--ok)}.csum b.warn,.csum .warn{color:var(--warn)}
+.csum b.bad,.csum .bad{color:var(--bad)}
+details.sub{border-top:1px solid var(--line)}details.sub:first-child{border-top:none}
+details.sub>summary{padding:9px 4px;border-radius:6px}
+details.sub>summary h3{margin:0;font-size:14px}details.sub>summary h3 a{text-decoration:none}
+details.sub>summary h3 a:hover{text-decoration:underline}
+details.sub>.cbody{padding:2px 4px 12px 17px}
+details.sub.inner{border-top:none;margin-top:6px}details.sub.inner>summary{padding:4px}
+.csum .lead{color:var(--fg)}details[open]>summary .lead{display:none}
+.mini{display:inline-block;width:46px;height:7px;border-radius:4px;background:var(--barbg);
+overflow:hidden;vertical-align:middle}.mini>i{display:block;height:100%}
+.mini.wide{width:100%;height:5px;margin:3px 0 1px}
+.lim{white-space:nowrap;margin-right:6px}
+.offline{padding:8px 4px;border-top:1px solid var(--line)}
+.offline .pill{margin-right:6px}.quiet{padding:8px 4px;border-top:1px solid var(--line)}
+@media (max-width:1100px){.cols{grid-template-columns:1fr}}
+@media (max-width:600px){main.dash{padding:12px 16px 24px}
+.glance{grid-template-columns:repeat(2,minmax(0,1fr))}details.card>summary{padding:12px}
+details.card>.cbody{padding:10px 12px 12px}details.sub>.cbody{padding-left:8px}}
 .machines td:first-child{width:22%}.machines td:nth-child(2){width:18%}
 .agent+.agent{margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)}
 .check.inline{display:inline;margin:0 0 0 4px}
@@ -202,13 +256,39 @@ def _tokens(state, acc):
             f"inflate totals.</div>")
 
 
+def _limit_pct(lim):
+    u = (lim or {}).get("utilization")
+    return None if u is None else max(0, min(100, round(100 * u)))
+
+
+def _account_line(acc):
+    """The seat's limits, small: a mini meter for each window ("session 11% · weekly 9%")."""
+    bits = []
+    for kind, title, sub in WINDOWS:
+        lim = acc["limits"].get(kind)
+        pct = _limit_pct(lim)
+        if pct is None:
+            continue
+        role = STATUS.get(lim.get("status"), ("", "", "good"))[2]
+        level = {"good": "ok", "warning": "warn", "critical": "bad"}.get(role, "ok")
+        if role == "good" and pct >= 90:
+            level = "warn"
+        name = "session" if kind == "five_hour" else (
+            "weekly" if kind == "seven_day" else f"weekly {sub}")
+        bits.append(f"<span class='lim'>{_mini(pct, level)} {e(name)} <b>{pct}%</b></span>")
+    return " ".join(bits) or "<span class='muted'>no reading</span>"
+
+
 def _accounts(state):
-    cards, quiet = [], []
+    """Claude usage, one fold per seat: folded, its windows as mini meters; open, the full
+    meters, the Check now button and today's tokens by agent."""
+    cards, quiet, top = [], [], []
     for hid, acc in state["accounts"].items():
         if not acc["limits"] and not any((acc.get("tokens_today") or {}).values()):
             quiet.append((hid, acc))        # nothing to show: one line below
             continue
-        agents = ", ".join(e(state["agents"][a]["name"]) for a in acc["agents"]) or "—"
+        agents = ", ".join(e(state["agents"][a]["name"]) for a in acc["agents"]
+                           if a in state["agents"]) or "—"
         order = [k for k, _, _ in WINDOWS]
         meters = [_meter(k, acc["limits"][k]) for k in sorted(
             acc["limits"], key=lambda k: order.index(k) if k in order else 99)]
@@ -222,18 +302,29 @@ def _accounts(state):
         note = state.get("checks", {}).get(hid)
         note = (f"<div class='small {'bad' if note.get('error') else 'muted'}'>"
                 f"{e(note.get('error') or 'checked ' + ago(note.get('at')))}</div>") if note else ""
-        cards.append(f"<div class='account'><div class='ahead'><h3>{e(acc['name'])}</h3>{check}"
-                     f"</div><div class='muted small'>seat used by: {agents}</div>{note}"
-                     f"{''.join(meters)}{_tokens(state, acc)}</div>")
+        pcts = [(p, k) for k, lim in acc["limits"].items() if (p := _limit_pct(lim)) is not None]
+        if pcts:
+            p, k = max(pcts)
+            top.append((p, acc["name"], "session" if k == "five_hour" else "weekly"))
+        cards.append(_fold(
+            f"acct-{hid}", f"<h3>{e(acc['name'])}</h3>", _account_line(acc),
+            f"<div class='ahead'><div class='muted small'>seat used by: {agents}</div>{check}"
+            f"</div>{note}{''.join(meters)}{_tokens(state, acc)}", open_=False, cls="sub"))
     if quiet:
-        cards.append("<div class='account'><div class='muted small'>No readings yet for "
+        cards.append("<div class='muted small quiet'>No readings yet for "
                      + ", ".join(
                          f"{e(acc['name'])}"
                          + (f" <form method='post' action='/usage/check/{e(hid)}' class='check "
                             f"inline'><button>Check now</button></form>" if acc["agents"] else "")
                          for hid, acc in quiet)
-                     + ": they arrive while an agent on the seat runs.</div></div>")
-    return "<section><h2>Claude usage, by account</h2>" + "".join(cards) + "</section>"
+                     + ": they arrive while an agent on the seat runs.</div>")
+    top.sort(reverse=True)
+    summary = (" · ".join(f"{e(n)} {e(w)} <b>{p}%</b>" for p, n, w in top[:3])
+               if top else "no readings yet")
+    tile = _tile("usage", "Claude usage", f"{top[0][0]}%" if top else "—",
+                 f"highest: {top[0][1]}, {top[0][2]}" if top else "no readings yet",
+                 _level(top[0][0], 75, 90) if top else "muted")
+    return _fold("usage", "<h2>Claude usage</h2>", summary, "".join(cards)), tile
 
 
 def _gpu_line(a):
@@ -246,43 +337,105 @@ def _gpu_line(a):
     return "; ".join(parts) + (f" · {n} process{'es' if n > 1 else ''}" if n else "")
 
 
+ACTIVE = ("running", "awaiting_approval", "waiting", "queued")
+
+
+def _first_line(text, n=110):
+    line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    return line if len(line) <= n else line[:n - 1] + "…"
+
+
+def _gpu_short(a):
+    """'GPU 87%' (the busiest of its GPUs), or ''."""
+    us = [g.get("util") for g in a.get("gpus") or [] if g.get("util") is not None]
+    return f"GPU {max(us)}%" if us else ""
+
+
+def _task_table(tasks, empty="no tasks yet"):
+    rows = "".join(_task_row(t) for t in tasks)
+    return (f"<table class='tasks'><tr><th>Task</th><th>State</th><th>For</th></tr>"
+            f"{rows or f'<tr><td class=muted colspan=3>{empty}</td></tr>'}</table>")
+
+
+def _worker(aid, a):
+    """One worker, folded to its status and the task it's on; open: its long runs, GPUs,
+    its unfinished tasks, and its finished ones (folded again)."""
+    q = a.get("queue") or {}
+    busy = q.get("running", 0) + q.get("awaiting_approval", 0) + q.get("waiting", 0)
+    why = ", ".join(f"{q[k]} {k.replace('_', ' ')}" for k in ACTIVE if q.get(k))
+    pill = (f"<span class='pill warn'>busy</span>" if busy else
+            "<span class='pill ok'>idle</span>")
+    recent = a.get("recent") or []
+    active = [t for t in recent if t.get("state") in ACTIVE]
+    done = [t for t in recent if t.get("state") not in ACTIVE]
+    lead = next((t for s in ("running", "awaiting_approval", "waiting", "queued")
+                 for t in active if t.get("state") == s), None)
+    bits = [pill]
+    if lead is not None:
+        text = _first_line(lead.get("instruction")) or "(details hidden)"
+        bits.append(f"<span class='lead'>{e(text)}</span> "
+                    f"<span class='{STATE_CLASS.get(lead.get('state'), '')} small'>"
+                    f"{e(_when(lead))}</span>")
+        if len(active) > 1:
+            bits.append(f"<span class='muted small'>+{len(active) - 1} more ({e(why)})</span>")
+    elif done:
+        bits.append(f"<span class='muted small'>last task {e(_when(done[0]))}</span>")
+    if _gpu_short(a):
+        bits.append(f"<span class='muted small'>{e(_gpu_short(a))}</span>")
+    body = ("".join(f"<div class='small warn'>kept awake by {e(h['user'])}"
+                    f"{' (' + e(h['note']) + ')' if h.get('note') else ''} "
+                    f"(~/.lab-keep-awake): never stopped while it's there</div>"
+                    for h in a.get("keep_awake") or []) +
+            "".join(f"<div class='small'>long run <code>{e(r.get('id'))}</code> "
+                    f"{e(r.get('name'))} for task <code>{e(r.get('task'))}</code>, "
+                    f"since {e(ago(r.get('started')) if r.get('started') else '…')}</div>"
+                    for r in a.get("runs") or []) +
+            f"<div class='small muted'>GPU: {e(_gpu_line(a))} · disk free "
+            f"{e(a.get('disk_free_gb'))} GB · <a href='/logs/{e(aid)}'>log</a></div>"
+            + (_task_table(active) if active else "")
+            + (_fold(f"done-{aid}", f"<span class='small'>{len(done)} finished "
+                     f"task{'s' if len(done) != 1 else ''}</span>", "", _task_table(done),
+                     open_=False, cls="sub inner") if done else "")
+            + ("" if recent else "<p class='muted small'>no tasks yet</p>"))
+    title = f"<h3><a href='/logs/{e(aid)}'>{e(a['name'])}</a></h3>"
+    return _fold(f"w-{aid}", title, " ".join(bits), body, open_=bool(active), cls="sub"), busy
+
+
 def _workers(state):
+    """Workers, busy first; the ones not running in a few lines at the end."""
     from .pool import switched_out
-    out, hidden = [], switched_out(state)
+    hidden = switched_out(state)
+    on, off, counts = [], {}, {}
     for aid, a in state["agents"].items():
         if a.get("role") != "worker" or aid in hidden:
             continue
         if not a.get("up"):
             st = _st(a)
             word = st["word"] if st["word"] != "—" else "down"
-            out.append(f"<h2>{e(a['name'])} <span class='pill {e(st.get('level') or 'bad')}'>"
-                       f"{e(word)}</span></h2>"
-                       + (f"<p class='muted small'>{e(st.get('hint'))}</p>" if st.get("hint")
-                          else f"<p class='muted small'>{e(a.get('error'))}</p>"))
+            off.setdefault((word, st.get("hint") or a.get("error") or "", st.get("level")),
+                           []).append((aid, a["name"]))
             continue
-        q = a.get("queue") or {}
-        busy = q.get("running", 0) + q.get("awaiting_approval", 0) + q.get("waiting", 0)
-        why = ", ".join(f"{q[k]} {k.replace('_', ' ')}" for k in
-                        ("running", "awaiting_approval", "waiting", "queued") if q.get(k))
-        status = (f"<span class='pill warn'>busy: {e(why)}</span>" if busy else
-                  "<span class='pill ok'>idle</span>"
-                  + (f" <span class='muted small'>{e(why)}</span>" if why else ""))
-        rows = "".join(_task_row(t) for t in a.get("recent") or [])
-        out.append(f"<h2>{e(a['name'])} {status}</h2>"
-                   + "".join(f"<div class='small warn'>kept awake by {e(h['user'])}"
-                             f"{' (' + e(h['note']) + ')' if h.get('note') else ''} "
-                             f"(~/.lab-keep-awake): never stopped while it's there</div>"
-                             for h in a.get("keep_awake") or []) +
-                   "".join(f"<div class='small'>long run <code>{e(r.get('id'))}</code> "
-                           f"{e(r.get('name'))} for task <code>{e(r.get('task'))}</code>, "
-                           f"since {e(ago(r.get('started')) if r.get('started') else '…')}</div>"
-                           for r in a.get("runs") or []) +
-                   f"<div class='small'>GPU: {e(_gpu_line(a))} · disk free "
-                   f"{e(a.get('disk_free_gb'))} GB</div>"
-                   f"<table class='tasks'><tr><th>Task</th><th>State</th><th>For</th></tr>"
-                   f"{rows or '<tr><td class=muted colspan=3>no tasks yet</td></tr>'}</table>")
-    return ("<section class='wide'>" + ("".join(out) or "<h2>Workers' tasks</h2><p class=muted>no workers</p>")
-            + "</section>")
+        for k, n in (a.get("queue") or {}).items():
+            counts[k] = counts.get(k, 0) + (n or 0)
+        html_, busy = _worker(aid, a)
+        on.append((not busy, len(on), html_))
+    rows = [h for _, _, h in sorted(on)]
+    for (word, hint, level), names in off.items():
+        links = ", ".join(f"<a href='/logs/{e(aid)}'>{e(n)}</a>" for aid, n in names)
+        rows.append(f"<div class='offline'><span class='pill {e(level or 'bad')}'>{e(word)}"
+                    f"</span> {links}" + (f"<div class='muted small'>{e(hint)}</div>"
+                                          if hint else "") + "</div>")
+    n_busy = sum(1 for idle, _, _ in on if not idle)
+    n_off = sum(len(v) for v in off.values())
+    tasks = ", ".join(f"{counts[k]} {k.replace('_', ' ')}" for k in ACTIVE if counts.get(k))
+    summary = (f"<b>{n_busy}</b> busy · {len(on) - n_busy} idle"
+               + (f" · {n_off} not running" if n_off else "")
+               + (f" · tasks: {e(tasks)}" if tasks else ""))
+    tile = _tile("workers", "Workers", f"{n_busy} busy",
+                 f"of {len(on)} up" + (f" · {counts.get('running', 0)} running" if on else ""),
+                 "warn" if counts.get("awaiting_approval") else "")
+    return _fold("workers", "<h2>Workers</h2>", summary,
+                 "".join(rows) or "<p class=muted>no workers</p>"), tile
 
 
 SHORT = 140         # a task's instruction before "more": the whole of it is one click away
@@ -382,18 +535,23 @@ def _timeouts(state):
         return ""
     rows = "".join(f"<tr><td>{e(h)}</td><td>{e(timeout_text(t, t.get('tz')))}</td></tr>"
                    for h, t in sorted(ts.items()))
-    return ("<h2 style='margin-top:14px'>Approval timeouts</h2><table><tr><th>Member</th>"
-            "<th>Waits, then a timeout (denied)</th></tr>" + rows + "</table>")
+    return _fold("ap-timeouts", "<h3>Approval timeouts</h3>", "", (
+        "<table><tr><th>Member</th><th>Waits, then a timeout (denied)</th></tr>" + rows
+        + "</table>"), open_=False, cls="sub")
 
 
 def _approvals(state):
     ap = state.get("approvals") or {}
     if ap.get("error"):
-        return f"<section><h2>Approvals</h2><p class='muted'>{e(ap['error'])}</p></section>"
+        return (_fold("approvals", "<h2>Approvals</h2>", "<span class='muted'>unavailable"
+                      "</span>", f"<p class='muted'>{e(ap['error'])}</p>"),
+                _tile("approvals", "Approvals", "—", "unavailable", "muted"))
+    pending = ap.get("pending") or []
     pend = "".join(f"<tr><td>{e(r['agent'])}</td><td><code>{e(r['detail'][:120])}</code></td>"
                    f"<td>{e(r['human'])}</td><td class='muted small'>until "
                    f"{e(r['expires'][11:16]) + ' UTC' if r.get('expires') else 'no timeout'}</td></tr>"
-                   for r in ap.get("pending") or [])
+                   for r in pending)
+    groups = _grouped(ap.get("grants") or {})
     grants = "".join(
         f"<tr><td>{e(agent)}</td><td>{e(kind)} <b>{e(value)}</b>"
         + (f" <span class='muted small'>×{len(gs)}</span>" if len(gs) > 1 else "")
@@ -401,15 +559,23 @@ def _approvals(state):
         + ("<td class='muted small'>always (revocable)</td></tr>" if any(
             g.get("always") for g in gs) else
            f"<td class='muted small'>until {e(_clock(max(g['expires'] for g in gs)))}</td></tr>")
-        for (agent, kind, value), gs in _grouped(ap.get("grants") or {}))
-    return ("<section><div class='ahead'><h2>Approvals</h2><a class='small' href='/approvals'>"
-            "history →</a></div><table><tr><th>Agent</th><th>Asks</th><th>Who decides"
-            "</th><th></th></tr>" + (pend or "<tr><td class=muted colspan=4>nothing pending"
-                                     "</td></tr>") +
-            "</table><h2 style='margin-top:14px'>Active grants</h2><table><tr><th>Agent</th>"
-            "<th>Grant</th><th>Given by</th><th></th></tr>" +
-            (grants or "<tr><td class=muted colspan=4>none</td></tr>") + "</table>" +
-            _timeouts(state) + _bibles(state) + "</section>")
+        for (agent, kind, value), gs in groups)
+    summary = ((f"<b class='warn'>{len(pending)} waiting for a human</b>" if pending
+                else "nothing pending") + f" · {len(groups)} active grant"
+               + ("s" if len(groups) != 1 else ""))
+    body = ("<div class='ahead'><h3>Pending</h3><a class='small' href='/approvals'>history →"
+            "</a></div><table><tr><th>Agent</th><th>Asks</th><th>Who decides</th><th></th>"
+            "</tr>" + (pend or "<tr><td class=muted colspan=4>nothing pending</td></tr>")
+            + "</table>"
+            + _fold("ap-grants", f"<h3>Active grants</h3>", f"{len(groups)}",
+                    "<table><tr><th>Agent</th><th>Grant</th><th>Given by</th><th></th></tr>"
+                    + (grants or "<tr><td class=muted colspan=4>none</td></tr>") + "</table>",
+                    open_=False, cls="sub")
+            + _timeouts(state) + _bibles(state))
+    tile = _tile("approvals", "Approvals", f"{len(pending)} pending",
+                 f"{len(groups)} active grant{'s' if len(groups) != 1 else ''}",
+                 "warn" if pending else "")
+    return _fold("approvals", "<h2>Approvals</h2>", summary, body), tile
 
 
 def _bibles(state):
@@ -424,8 +590,10 @@ def _bibles(state):
         for m, d in sorted(bs.items()) for h, b in sorted(d.items()))
     if not rows:
         return ""
-    return ("<h2 style='margin-top:14px'>Permission bibles</h2><table><tr><th>Manager</th>"
-            "<th>Member</th><th>Version</th><th></th></tr>" + rows + "</table>")
+    n = sum(len(d) for d in bs.values())
+    return _fold("ap-bibles", "<h3>Permission bibles</h3>", f"{n}", (
+        "<table><tr><th>Manager</th><th>Member</th><th>Version</th><th></th></tr>" + rows
+        + "</table>"), open_=False, cls="sub")
 
 
 def _grouped(grants):
@@ -446,11 +614,17 @@ def _machines(state):
                                              if a.get("host")]))
     homeless = [aid for aid, a in agents.items() if not a.get("host")]
     if not names and not homeless:
-        return ""
+        return "", None
     from .pool import switched_out
     rows, hidden = [], switched_out(state)
+    words, stale, bad = {}, 0, []
     for h in names:
         v = hosts.get(h) or {}
+        st = _st(v)
+        words[st["word"]] = words.get(st["word"], 0) + 1
+        stale += 1 if v.get("stale") else 0
+        if st.get("level") == "bad":
+            bad.append(h)
         policy = (f"idle stop {v['idle_stop_min']} min" if v.get("idle_stop_min")
                   else "no idle stop")
         if v.get("idle_since"):
@@ -466,41 +640,52 @@ def _machines(state):
             f"<tr><td><b>{e(h)}</b><div class='muted small'>{e(policy)}</div>"
             + (f"<div class='small {'bad' if v['stale'].get('gave_up') else 'warn'}'>"
                f"{e(stale_text(v['stale']))}</div>" if v.get("stale") else "")
-            + f"</td><td><span class='{e(_st(v)['level'])}'>{e(_st(v)['word'])}</span>"
-            + (f"<div class='muted small'>{e(_st(v)['hint'])}</div>" if _st(v).get("hint") else "")
+            + f"</td><td><span class='{e(st['level'])}'>{e(st['word'])}</span>"
+            + (f"<div class='muted small'>{e(st['hint'])}</div>" if st.get("hint") else "")
             + f"</td><td>{here or '<span class=muted>no agents</span>'}</td></tr>")
     if homeless:                # never left out: an agent whose machine isn't known
         rows.append("<tr><td class='muted'>(machine unknown)</td><td></td><td>"
                     + "".join(_agent_line(aid, agents[aid]) for aid in homeless) + "</td></tr>")
-    return ("<section class='wide'><h2>Machines and agents</h2><table class='machines'><tr>"
-            "<th>Machine</th><th>Power</th><th>Agents</th></tr>" + "".join(rows)
-            + "</table></section>")
+    on = sum(n for w, n in words.items() if w in ("running", "always on"))
+    summary = (" · ".join(f"{n} {e(w)}" for w, n in sorted(words.items(), key=lambda x: -x[1]))
+               + (f" · <span class='warn'>{stale} behind on deploys</span>" if stale else "")
+               + (f" · <b class='bad'>⚠ {e(', '.join(bad))}</b>" if bad else ""))
+    tile = _tile("machines", "Machines", f"{on} on", f"of {len(names)}"
+                 + (f" · {len(bad)} with a problem" if bad else ""), "bad" if bad else "")
+    return _fold("machines", "<h2>Machines and agents</h2>", summary, (
+        "<table class='machines'><tr><th>Machine</th><th>Power</th><th>Agents</th></tr>"
+        + "".join(rows) + "</table>"), open_=False), tile
 
 
 def _storage(state):
-    """The lab's bucket against its quota (secretary/storage.py), first on the page."""
+    """The lab's bucket against its quota (secretary/storage.py)."""
     v = state.get("storage")
     if not v:
-        return ""
+        return "", None
     from . import storage as ST
+    title = "<h2>Storage</h2>"
     if v.get("used") is None:
-        return (f"<section class='wide'><h2>Storage <span class='muted small'>bucket "
-                f"{e(v['bucket'])}</span></h2><p class='bad small'>Couldn't measure it: "
-                f"{e(v.get('error'))}</p></section>")
+        return (_fold("storage", title, f"<span class='bad'>couldn't measure the bucket</span>",
+                      f"<p class='bad small'>Couldn't measure it: {e(v.get('error'))}</p>"),
+                _tile("storage", "Storage", "?", "couldn't measure", "bad"))
     pct = max(0, min(100, round(v["pct"])))
     fill = {"ok": "var(--meter)", "warn": "var(--warning)", "bad": "var(--critical)"}[v["level"]]
     head, _ = ST.line(v)
-    split = ", ".join(f"{e(x['name'])} {e(ST.tb(x['bytes']))}" for x in v["by"])
-    return (f"<section class='wide'><h2>Storage <span class='muted small'>bucket "
-            f"{e(v['bucket'])} against its quota</span></h2>"
+    split = "".join(f"<div class='lrow'><span class='lname'>{e(x['name'])}</span>"
+                    f"<b>{e(ST.tb(x['bytes']))}</b></div>" for x in v["by"])
+    body = (f"<div class='muted small'>bucket {e(v['bucket'])} against its quota</div>"
             f"<div class='meter' role='meter' aria-valuenow='{pct}' aria-valuemin='0' "
             f"aria-valuemax='100' title='{pct}% of the quota'><i style='width:{pct}%;"
             f"background:{fill}'></i></div><div class='mfoot'><b class='{v['level']}'>"
-            f"{v['pct']:.0f}% used</b> · {e(head)}" + (f" <span class='small'>· {split}</span>" if split else "")
-            + f"</div><div class='muted small'>measured {e(ago(v.get('at')))}"
+            f"{v['pct']:.0f}% used</b> · {e(head)}</div>"
+            + (f"<div class='small' style='margin-top:8px'>{split}</div>" if split else "")
+            + f"<div class='muted small'>measured {e(ago(v.get('at')))}"
             + (f", {v['objects']:,} objects" if v.get("objects") else "")
             + (f" · the latest try failed: {e(v['error'])}" if v.get("error") else "")
-            + "</div></section>")
+            + "</div>")
+    summary = f"{_mini(v['pct'], v['level'])} <b class='{v['level']}'>{pct}%</b> · {e(head)}"
+    return (_fold("storage", title, summary, body),
+            _tile("storage", "Storage", f"{pct}%", head, v["level"], meter=v["pct"]))
 
 
 def _disks(state):
@@ -509,7 +694,7 @@ def _disks(state):
     from . import disks as DK
     rows = state.get("disks") or []
     if not rows:
-        return ""
+        return "", None
     pct = state.get("disk_alert_pct") or DK.DEFAULT_PCT
     out = []
     for r in rows:
@@ -519,30 +704,43 @@ def _disks(state):
             split += (f" <span class='muted'>(not measured: "
                       f"{e(', '.join(r['unmeasured']))})</span>")
         out.append(f"<tr><td><b>{e(r['host'])}</b><div class='muted small'>measured "
-                   f"{e(ago(r['at']))}</div></td><td><span class='{level}'>{r['pct']:.0f}%"
-                   f"</span><div class='muted small'>{e(DK.gb(r['used']))} of "
-                   f"{e(DK.gb(r['total']))}</div></td><td class='small'>{split}</td></tr>")
+                   f"{e(ago(r['at']))}</div></td><td>{_mini(r['pct'], level)} "
+                   f"<span class='{level}'>{r['pct']:.0f}%</span><div class='muted small'>"
+                   f"{e(DK.gb(r['used']))} of {e(DK.gb(r['total']))}</div></td>"
+                   f"<td class='small'>{split}</td></tr>")
     ms = state.get("disk_members") or {}
     mrows = "".join(
         f"<tr><td><b>{e(m['name'])}</b></td><td>{e(DK.gb(m['bytes']))}</td>"
         f"<td class='small'>{e(', '.join(f'{h} {DK.gb(n)}' for h, n in m['hosts'].items()))}"
         "</td></tr>" for m in ms.values())
-    return (f"<section class='wide'><h2>Disks <span class='muted small'>machines that are on; "
-            f"at {pct}% or more it's announced</span></h2><table class='machines'><tr>"
-            "<th>Machine</th><th>Full</th><th>By member</th></tr>" + "".join(out) + "</table>"
-            + (f"<h2 style='margin-top:14px'>Disk use by member</h2><table><tr><th>Member</th>"
-               f"<th>Total</th><th>Where</th></tr>{mrows}</table>" if mrows else "")
-            + "</section>")
+    full = [r for r in rows if r["pct"] >= pct]
+    top = rows[0]
+    level = "bad" if top["pct"] >= pct else "warn" if top["pct"] >= pct - DK.STEP else "ok"
+    summary = (f"fullest {e(top['host'])} {_mini(top['pct'], level)} "
+               f"<b class='{level}'>{top['pct']:.0f}%</b>"
+               + (f" · <span class='bad'>{len(full)} at {pct}% or more</span>" if full else ""))
+    body = (f"<div class='muted small'>machines that are on; at {pct}% or more it's "
+            "announced</div><table class='machines'><tr><th>Machine</th><th>Full</th>"
+            "<th>By member</th></tr>" + "".join(out) + "</table>"
+            + (_fold("disk-members", "<h3>Disk use by member</h3>", "", (
+                "<table><tr><th>Member</th><th>Total</th><th>Where</th></tr>" + mrows
+                + "</table>"), open_=False, cls="sub") if mrows else ""))
+    return (_fold("disks", "<h2>Disks</h2>", summary, body, open_=False),
+            _tile("disks", "Fullest disk", f"{top['pct']:.0f}%", top["host"], level,
+                  meter=top["pct"]))
 
 
 def _pools(state):
     """The shared VMs (secretary/pool.py): each one's pool, power, and whose it is now."""
     rows = state.get("pools") or []
     if not rows:
-        return ""
+        return "", None
     free = sum(1 for r in rows if not r.get("member"))
-    out = []
+    out, whose_n = [], {}
     for r in rows:
+        if r.get("member"):
+            n = r.get("member_name") or r.get("member")
+            whose_n[n] = whose_n.get(n, 0) + 1
         whose = (f"<b>{e(r.get('member_name') or r.get('member'))}</b>"
                  + (f" <span class='muted small'>since {e(ago(r['since']))}</span>"
                     if r.get("since") else "")
@@ -554,11 +752,15 @@ def _pools(state):
                    f"{e(r.get('pool'))}</div></td><td>{e((r.get('power') or '').lower())}</td>"
                    f"<td>{whose}</td><td>{worker}</td>"
                    f"<td class='muted small'>{e(members)}</td></tr>")
-    return (f"<section class='wide'><h2>Shared VMs <span class='muted small'>{free} of "
-            f"{len(rows)} free · members ask the secretary for one</span></h2>"
+    summary = (f"<b>{free} of {len(rows)} free</b>"
+               + "".join(f" · {e(n)} {k}" for n, k in sorted(whose_n.items(),
+                                                              key=lambda x: -x[1])))
+    body = ("<div class='muted small'>members ask the secretary for one</div>"
             "<table class='machines'><tr><th>VM</th><th>Power</th><th>Whose</th>"
-            "<th>Working</th><th>Workers there</th></tr>" + "".join(out)
-            + "</table></section>")
+            "<th>Working</th><th>Workers there</th></tr>" + "".join(out) + "</table>")
+    return (_fold("shared", "<h2>Shared VMs</h2>", summary, body),
+            _tile("shared", "Shared VMs", f"{free} free", f"of {len(rows)}",
+                  "warn" if not free else ""))
 
 
 def _agent_line(aid, a):
@@ -599,9 +801,56 @@ def _st(x):
     return x.get("status") or {"word": "—", "level": "muted"}
 
 
+def _fold(cid, title, summary, body, open_=True, cls="card"):
+    """A block that folds: its title and summary line always show, the rest on a click.
+    The viewer's choice is kept in their browser across refreshes (FOLD_JS); `open_` is
+    how it starts until they choose."""
+    return (f"<details class='{cls}' id='{e(cid)}' data-fold{' open' if open_ else ''}>"
+            f"<summary><span class='chev' aria-hidden='true'></span>{title}"
+            f"<span class='csum'>{summary}</span></summary><div class='cbody'>{body}</div>"
+            "</details>")
+
+
+def _mini(pct, level="ok"):
+    """A small inline meter (a summary line's)."""
+    fill = {"ok": "var(--meter)", "warn": "var(--warning)", "bad": "var(--critical)"}.get(
+        level, "var(--muted)")
+    w = max(0, min(100, round(pct or 0)))
+    return (f"<span class='mini' title='{w}%'><i style='width:{w}%;background:{fill}'></i>"
+            "</span>")
+
+
+def _level(pct, warn, bad):
+    return "bad" if pct >= bad else "warn" if pct >= warn else "ok"
+
+
+def _tile(target, label, value, sub, level="", meter=None):
+    """One figure of the glance row at the top; a click opens its block."""
+    return (f"<a class='tile' href='#{e(target)}'><span class='tl'>{e(label)}</span>"
+            f"<span class='tv {e(level)}'>{e(value)}</span>"
+            + (_mini(meter, level or "ok").replace("class='mini'", "class='mini wide'")
+               if meter is not None else "")
+            + f"<span class='ts'>{e(sub)}</span></a>")
+
+
+FOLD_JS = ("document.documentElement.classList.add('js');(function(){var K='lab-folds',s={};"
+           "try{s=JSON.parse(localStorage.getItem(K)||'{}')||{}}catch(x){}"
+           "function save(){try{localStorage.setItem(K,JSON.stringify(s))}catch(x){}}"
+           "document.querySelectorAll('details[data-fold]').forEach(function(d){"
+           "if(Object.prototype.hasOwnProperty.call(s,d.id))d.open=!!s[d.id];"
+           "d.addEventListener('toggle',function(){s[d.id]=d.open;save()})});"
+           "document.querySelectorAll('a.tile').forEach(function(a){a.addEventListener("
+           "'click',function(){var d=document.getElementById(a.getAttribute('href').slice(1));"
+           "if(d)d.open=true})});"
+           "document.querySelectorAll('[data-folds]').forEach(function(b){b.addEventListener("
+           "'click',function(){var o=b.getAttribute('data-folds')==='open';"
+           "document.querySelectorAll('details.card').forEach(function(d){d.open=o})})})})();")
+FOLD_HASH = "sha256-" + base64.b64encode(hashlib.sha256(FOLD_JS.encode()).digest()).decode()
+
+
 def render(state):
     if state is None:
-        body = "<main><section><p>Collecting the lab's state…</p></section></main>"
+        body = "<main class='dash'><p class='muted'>Collecting the lab's state…</p></main>"
         title, when = "Agentic Lab", ""
     else:
         title = f"{state['lab']} · Agentic Lab"
@@ -610,20 +859,34 @@ def render(state):
             f" · config {str(ap.get('config_commit'))[:7]}"
             f"{' (UNREVIEWED)' if ap.get('unreviewed') else ''}"
             f" · framework {str(ap.get('framework_commit'))[:7]}" if ap.get("config_commit") else "")
-        # what runs where first, then the work, what waits for a human, and usage last
-        body = ("<main>" + _storage(state) + _machines(state) + _disks(state) + _pools(state) + _workers(state)
-                + _approvals(state) +
-                _accounts(state) + "</main>")
+        work, wt = _workers(state)
+        approvals, at = _approvals(state)
+        usage, ut = _accounts(state)
+        machines, mt = _machines(state)
+        pools, pt = _pools(state)
+        disks, dt_ = _disks(state)
+        storage, st = _storage(state)
+        tiles = "".join(t for t in (wt, at, mt, pt, st, dt_, ut) if t)
+        # the work and where it runs on the left; what waits for a human, usage, the bucket
+        # on the right (one column on a narrow screen)
+        body = (f"<main class='dash'><nav class='glance'>{tiles}</nav><div class='cols'>"
+                f"<div class='col'>{work}{machines}{pools}{disks}</div>"
+                f"<div class='col'>{approvals}{usage}{storage}</div></div></main>")
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>{e(title)}</title>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<meta http-equiv='refresh' content='{REFRESH_S}'><style>{CSS}</style></head>"
-            f"<body><header><h1>{e(title)}</h1><span class='muted small'>{e(when)} · "
-            f"monitoring only; approvals happen in Slack</span></header>{body}</body></html>")
+            f"<body><header><div><h1>{e(title)}</h1><div class='muted small'>{e(when)} · "
+            f"monitoring only; approvals happen in Slack</div></div><div class='hbtn'>"
+            f"<a class='small' href='/approvals'>approvals history</a>"
+            f"<button class='jsonly' data-folds='closed'>Fold all</button>"
+            f"<button class='jsonly' data-folds='open'>Unfold all</button></div></header>"
+            f"{body}<script>{FOLD_JS}</script></body></html>")
 
 
 KIND_CLASS = {"message": "", "reply": "ok", "tool": "muted", "result": "muted",
               "approval": "warn", "task": "", "error": "bad"}
-HEADERS = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+HEADERS = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                                      f"script-src '{FOLD_HASH}'",
            "Cache-Control": "no-store"}
 
 

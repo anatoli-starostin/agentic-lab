@@ -591,7 +591,7 @@ def test_switched_out_workers_are_not_listed_as_idle():
     assert "pool-1-bob" in text and "worker-b" in text and "pool-2-bob" in text
     assert "*pool-1-alice*" not in text and "*pool-2-alice*" not in text
     html = web.render(state)
-    assert "<h2>pool-1-alice" not in html and "<h2>pool-1-bob" in html
+    assert "id='w-pool-1-alice'" not in html and "id='w-pool-1-bob'" in html
     assert "1 other member' worker here, switched out" not in html     # grammar
     assert "1 other member's worker here, switched out" in html
 
