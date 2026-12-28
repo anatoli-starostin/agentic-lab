@@ -111,6 +111,49 @@ def threshold(lab):
         return DEFAULT_PCT
 
 
+CLAIM_MAX_PCT = 95              # a shared VM this full is given out only when no other is free
+
+
+class Seen:
+    """Each machine's latest disk reading, kept while it's off (a stopped shared VM reports
+    nothing, but a claim should know it was full): {host: {pct, at, used, total, by}}."""
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            with open(path) as f:
+                self.hosts = json.load(f) or {}
+        except (OSError, ValueError):
+            self.hosts = {}
+
+    def update(self, rows):
+        changed = False
+        for r in rows:
+            v = {"pct": r["pct"], "at": r.get("at"), "used": r["used"], "total": r["total"],
+                 "by": [[x["name"], x["bytes"]] for x in r["by"][:4]]}
+            if self.hosts.get(r["host"]) != v:
+                self.hosts[r["host"]] = v
+                changed = True
+        if changed:
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or ".")
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.hosts, f)
+            os.replace(tmp, self.path)
+
+    def full(self, pct=CLAIM_MAX_PCT):
+        """{host: its reading} for the machines at least `pct` full at their last reading."""
+        return {h: v for h, v in self.hosts.items() if (v.get("pct") or 0) >= pct}
+
+    def note(self, host):
+        """"…'s disk was 100% full (371 GB of 371 GB, at …): Eugene 274 GB, …" or ""."""
+        v = self.hosts.get(host)
+        if not v:
+            return ""
+        who = ", ".join(f"{n} {gb(b)}" for n, b in v.get("by") or [])
+        return (f"its disk was {v['pct']:.0f}% full at its last reading ({gb(v['used'])} of "
+                f"{gb(v['total'])}, {v.get('at')})" + (f": {who}" if who else ""))
+
+
 class Alerts:
     """Which machines were announced as full, and at what percentage (kept across restarts)."""
 
