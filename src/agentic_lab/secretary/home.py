@@ -186,6 +186,23 @@ def _shared_vms(state, human_id):
                      + "\n".join(lines))]
 
 
+def _storage(state):
+    """The lab's bucket against its quota (secretary/storage.py): one line, at the top."""
+    v = state.get("storage")
+    if not v:
+        return []
+    from . import storage as ST
+    if v.get("used") is None:
+        return [_section(f"*Storage* (bucket {v['bucket']})  ·  couldn't measure it: "
+                         f"{v.get('error')}"), {"type": "divider"}]
+    head, split = ST.line(v)
+    mark = {"ok": "", "warn": " ⚠", "bad": " :rotating_light:"}[v["level"]]
+    return [_section(f"*Storage* (bucket {v['bucket']})  `{text_meter(v['pct'] / 100)}` "
+                     f"*{v['pct']:.0f}%* of the quota{mark}\n{head}"
+                     + (f"  ·  _{split}_" if split else "")),
+            _context(f"measured {when(v.get('at'))}"), {"type": "divider"}]
+
+
 def view(state, human_id, dashboard_url, admin=False):
     """The Home tab for one person."""
     if not state:
@@ -194,6 +211,7 @@ def view(state, human_id, dashboard_url, admin=False):
         {"type": "header", "text": {"type": "plain_text", "text": f"{state['lab']} · the lab"}},
         _context(f"updated {when(state.get('at'))} · switch tabs (Messages, then Home) for "
                  "a fresh page"),
+        *_storage(state),
         {"type": "section", "text": {"type": "mrkdwn", "text": "*Your Claude usage*"}},
         *_usage(state, human_id),
         {"type": "divider"},

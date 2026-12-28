@@ -153,6 +153,12 @@ deployment's own `lab.yaml` (in its private config repository) and secret files.
   `announcements` channel with that split; again at 5 points more or after a day, and once
   when it's back 5 points under. The secretary's Slack Home tab lists the same disks, with
   the viewer's share of each and their total.
+- **Storage** (`secretary/storage.py`, `s3.py`): with lab.yaml `storage: {url, bucket,
+  region, quota_tib, key}`, the secretary lists the whole bucket every hour in the
+  background (with `service:<key>`'s read-only s3-key) and shows, first on the web UI and
+  at the top of the Home tab, how full it is against the quota (written down, since the
+  provider's quota API needs more than a read-only key) and each top-level folder's share
+  (a member's name when it's named after one). The last reading is kept across restarts.
 - **Notices**: daily, credentials and GitHub bot tokens expiring within 14 days; lab-wide
   notices go to an optional `announcements` channel.
 - **Powering on answers at once** (#134, `secretary/starts.py`): the start is sent without

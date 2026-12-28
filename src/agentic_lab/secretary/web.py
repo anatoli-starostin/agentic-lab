@@ -477,6 +477,32 @@ def _machines(state):
             + "</table></section>")
 
 
+def _storage(state):
+    """The lab's bucket against its quota (secretary/storage.py), first on the page."""
+    v = state.get("storage")
+    if not v:
+        return ""
+    from . import storage as ST
+    if v.get("used") is None:
+        return (f"<section class='wide'><h2>Storage <span class='muted small'>bucket "
+                f"{e(v['bucket'])}</span></h2><p class='bad small'>Couldn't measure it: "
+                f"{e(v.get('error'))}</p></section>")
+    pct = max(0, min(100, round(v["pct"])))
+    fill = {"ok": "var(--meter)", "warn": "var(--warning)", "bad": "var(--critical)"}[v["level"]]
+    head, _ = ST.line(v)
+    split = ", ".join(f"{e(x['name'])} {e(ST.tb(x['bytes']))}" for x in v["by"])
+    return (f"<section class='wide'><h2>Storage <span class='muted small'>bucket "
+            f"{e(v['bucket'])} against its quota</span></h2>"
+            f"<div class='meter' role='meter' aria-valuenow='{pct}' aria-valuemin='0' "
+            f"aria-valuemax='100' title='{pct}% of the quota'><i style='width:{pct}%;"
+            f"background:{fill}'></i></div><div class='mfoot'><b class='{v['level']}'>"
+            f"{v['pct']:.0f}% used</b> · {e(head)}" + (f" <span class='small'>· {split}</span>" if split else "")
+            + f"</div><div class='muted small'>measured {e(ago(v.get('at')))}"
+            + (f", {v['objects']:,} objects" if v.get("objects") else "")
+            + (f" · the latest try failed: {e(v['error'])}" if v.get("error") else "")
+            + "</div></section>")
+
+
 def _disks(state):
     """Each machine's disk (its latest scan, while it's up): how full, and whose files fill
     it; then each member's total over the machines (secretary/disks.py)."""
@@ -585,7 +611,7 @@ def render(state):
             f"{' (UNREVIEWED)' if ap.get('unreviewed') else ''}"
             f" · framework {str(ap.get('framework_commit'))[:7]}" if ap.get("config_commit") else "")
         # what runs where first, then the work, what waits for a human, and usage last
-        body = ("<main>" + _machines(state) + _disks(state) + _pools(state) + _workers(state)
+        body = ("<main>" + _storage(state) + _machines(state) + _disks(state) + _pools(state) + _workers(state)
                 + _approvals(state) +
                 _accounts(state) + "</main>")
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>{e(title)}</title>"
