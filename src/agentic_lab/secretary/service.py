@@ -19,6 +19,7 @@ import re
 import logging
 import os
 import tempfile
+import time
 
 import httpx2
 import uvicorn
@@ -85,6 +86,9 @@ def sec_id_of(lab):
     return next(a for a, x in lab.agents.items() if x.get("role") == "secretary")
 
 
+STOPPING_GRACE_S = 600     # a powered-off VM counts as STOPPING this long at most
+
+
 class Secretary:
     """The secretary's Slack side: answers members, asks them for secrets, posts notices."""
     via = "in Slack"            # how members reach it; the console says so (#41)
@@ -93,6 +97,11 @@ class Secretary:
     on_pool_change = None       # () -> awaitable: tell the managers (serve() sets it)
     starts = None               # machines being powered on (starts.py), once serving
     manager_tokens = {}         # manager -> the secretary's token there (telling it)
+    disk_seen = None            # each machine's last disk reading (disks.Seen), once serving
+
+    @property
+    def _stopped_at(self):      # host -> when we powered it off (the snapshot lags)
+        return self.__dict__.setdefault("_stopped_at_", {})
 
     @staticmethod
     def booting(host):          # serve(): a catch-up on boot still running there
@@ -113,6 +122,7 @@ class Secretary:
         self.pool = PL.Assignments(os.path.expanduser(f"{STATE}/pool.json"))
         self.starts = ST.Starts(os.path.expanduser(f"{STATE}/starts.json"))
         self.models = MD.Overrides(os.path.expanduser(f"{STATE}/models.json"))   # #135
+        self.disk_seen = DK.Seen(os.path.expanduser(f"{STATE}/disk-seen.json"))
 
     def ctx(self, human=None, conv=None):
         """The tools' view of the lab, for one turn on behalf of `human` (a lab member), in
@@ -638,8 +648,10 @@ class Secretary:
                 return f"{host}: {await P.status(self.lab, host)}"
             if action == "on":
                 await P.start(self.lab, host)
+                self._stopped_at.pop(host, None)
             else:
                 await P.stop(self.lab, host)
+                self._stopped_at[host] = time.time()
                 if self.starts is not None and host in self.starts.pending():
                     self.starts.done(host)      # powered off while starting: not a failure
         except P.PowerError as e:
@@ -760,9 +772,19 @@ class Secretary:
     def _name(self, member):
         return (self.lab.humans.get(member) or {}).get("name") or member
 
-    def _power_states(self):
+    def _power_states(self, now=None):
+        """host -> power state, from the last snapshot; a machine we powered off since is
+        STOPPING, whatever the snapshot (taken a round ago) still says: a claim right after
+        a release would otherwise take a VM that's shutting down, and never power it on."""
         hosts = ((self.latest or {}).get("state") or {}).get("hosts") or {}
-        return {h: (v or {}).get("state") for h, v in hosts.items() if (v or {}).get("state")}
+        out = {h: (v or {}).get("state") for h, v in hosts.items() if (v or {}).get("state")}
+        now = time.time() if now is None else now
+        for h, t in list(self._stopped_at.items()):
+            if now - t > STOPPING_GRACE_S or (out.get(h) or "").upper() in ("STOPPED",):
+                del self._stopped_at[h]          # it's down now (or we've waited enough)
+            else:
+                out[h] = "STOPPING"
+        return out
 
     async def _pool_changed(self):
         hook = getattr(self, "on_pool_change", None)
@@ -795,10 +817,16 @@ class Secretary:
 
     async def _claim(self, member, count, pool, asked_by, notify=None):
         power = self._power_states()
+        full = self.disk_seen.full() if self.disk_seen is not None else {}
         try:
-            took = self.pool.claim(self.lab, member, count, pool, by=asked_by, power=power)
+            took = self.pool.claim(self.lab, member, count, pool, by=asked_by, power=power,
+                                   full=full)
         except PL.PoolError as e:
-            return f"couldn't: {e}"
+            down = [h for h, s in power.items() if s == "STOPPING" and self.lab.pool_of(h)
+                    and self.lab.pool_worker(h, member) and not self.pool.holder(h)]
+            return f"couldn't: {e}" + (
+                f" ({', '.join(down)} still shutting down after its release: claim again "
+                "in a minute or two)" if down else "")
         name, lines = self._name(member), []
         for h in took:
             w = self.lab.pool_worker(h, member)
@@ -841,6 +869,11 @@ class Secretary:
             lines[lines.index(None)] = line
         await self._pool_changed()
         given = [ln for ln in lines if not ln.endswith("not given")]
+        crowded = [h for h in took if h in full]
+        for h in crowded:       # only when no other was free (pool.claim)
+            lines.append(f":warning: {h}: {self.disk_seen.note(h)}. No other shared VM was "
+                         "free. Ask them to clean up (upload what's worth keeping, delete the "
+                         "rest), or give it back and claim again later.")
         later = notify and any("ready in" in ln for ln in given)
         return (f"Gave {name} {len(given)} shared VM(s) of {len(took)} taken:\n"
                 + "\n".join(f"- {ln}" for ln in lines)
@@ -1937,6 +1970,8 @@ async def serve(lab_path, host, port):
                 new["disks"] = DK.table(lab, new)       # how full, and whose files
                 new["disk_alert_pct"] = DK.threshold(lab)
                 new["disk_members"] = DK.members(lab, new["disks"])
+                if sec.disk_seen is not None:       # kept while a machine is off
+                    sec.disk_seen.update(new["disks"])
                 for text in disk_alerts.check(new["disks"], new["disk_alert_pct"]):
                     try:
                         await sec.announce(text)

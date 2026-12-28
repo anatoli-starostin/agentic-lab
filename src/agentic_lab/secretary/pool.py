@@ -14,6 +14,11 @@ works there: the one of the member the secretary assigned the VM to.
 - A VM is a member's while it's on: when it's stopped (idle stop, or powered off), it goes
   back to the pool. Releasing one stops it (it's idle: releasing a busy one needs `force`,
   which stops it with its work).
+- A VM the secretary has just powered off counts as on its way down (STOPPING) until a
+  snapshot shows it stopped: a claim right after a release takes another one, or says to
+  try again in a minute, instead of a VM that's shutting down and won't be powered on.
+- A VM whose disk was 95% full or more at its last reading (secretary/disks.py, kept while
+  it's off) is given only when no other is free, with a warning naming whose files fill it.
 """
 import contextlib
 import datetime as dt
@@ -80,10 +85,12 @@ class Assignments:
     def holder(self, host):
         return (self.read().get(host) or {}).get("member")
 
-    def claim(self, lab, member, count=1, pool=None, by=None, power=None):
+    def claim(self, lab, member, count=1, pool=None, by=None, power=None, full=()):
         """Give `member` `count` free shared VMs (of `pool`; any pool if they're all in one),
         all or none, in one locked step. `power`: host -> its power state, if known (running
-        ones first; none on its way down). Returns the hosts, in the order taken."""
+        ones first; none on its way down). `full`: the hosts whose disk was (nearly) full at
+        their last reading: given only when no other is free. Returns the hosts, in the
+        order taken."""
         if count < 1:
             raise PoolError("ask for at least one shared VM")
         pools = lab.pools()
@@ -110,7 +117,7 @@ class Assignments:
                     del hosts[h]
             free = [h for h in mine[pool] if h not in hosts
                     and (power.get(h) or "").upper() not in NOT_NOW]
-            free.sort(key=lambda h: (power.get(h) or "").upper() not in READY)
+            free.sort(key=lambda h: (h in full, (power.get(h) or "").upper() not in READY))
             took, short = free[:count], None
             if len(free) < count:       # all or none (the clean-up above is still saved)
                 held = sum(1 for h in pools[pool] if (hosts.get(h) or {}).get("member") == member)

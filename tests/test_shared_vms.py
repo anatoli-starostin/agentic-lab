@@ -617,3 +617,47 @@ def test_a_vm_whose_run_just_ended_is_released(tmp_path, monkeypatch):
     sec.workers.call = hot
     r = ask(sec, "release", "bob", host="pool-2")
     assert "kept: it's busy (GPU 87% busy)" in r and done == [("off", "pool-1")]
+
+
+def test_a_claim_right_after_a_release_doesnt_take_the_vm_shutting_down(tmp_path, monkeypatch):
+    """2026-12-28: released, claimed again 5 s later: the snapshot still said RUNNING, the
+    same VM was given back, and nothing powered it on again."""
+    sec, done, _ = secretary(tmp_path, monkeypatch, power={"pool-1": "RUNNING",
+                                                           "pool-2": "STOPPED",
+                                                           "pool-3": "STOPPED"})
+    ask(sec, "claim", "bob")
+    assert sec.pool.of("bob") == ["pool-1"]
+    assert "released" in ask(sec, "release", "bob") and done == [("off", "pool-1")]
+    r = ask(sec, "claim", "bob")                    # the snapshot still says RUNNING
+    assert sec.pool.of("bob") == ["pool-2"] and done[-1] == ("on", "pool-2")
+    assert "pool-1" not in r
+    # with nothing else free, it says why and when to try again
+    sec2, _, _ = secretary(tmp_path / "b", monkeypatch, power={"pool-1": "RUNNING"})
+    sec2.lab = pool_lab(hosts=("pool-1",))
+    ask(sec2, "claim", "bob")
+    ask(sec2, "release", "bob")
+    r = ask(sec2, "claim", "bob")
+    assert r.startswith("couldn't") and "pool-1 still shutting down" in r
+    # once it's down (the snapshot says so), it's given and powered on as usual
+    sec2.latest["state"]["hosts"]["pool-1"] = {"state": "STOPPED"}
+    assert "powering on" in ask(sec2, "claim", "bob")
+
+
+def test_a_full_vm_is_given_only_when_no_other_is_free(tmp_path, monkeypatch):
+    from agentic_lab.secretary import disks as DK
+    GB = 10**9
+    sec, done, _ = secretary(tmp_path, monkeypatch)
+    sec.disk_seen = DK.Seen(str(tmp_path / "seen.json"))
+    row = {"host": "pool-1", "pct": 100.0, "at": "2026-12-28T09:40:00+00:00",
+           "used": 371 * GB, "total": 371 * GB,
+           "by": [{"name": "Eugene", "bytes": 274 * GB}, {"name": "Anatoly", "bytes": 61 * GB}]}
+    sec.disk_seen.update([row])
+    # kept while the machine is off
+    assert DK.Seen(str(tmp_path / "seen.json")).full() == sec.disk_seen.full()
+    assert set(sec.disk_seen.full()) == {"pool-1"}
+    ask(sec, "claim", "bob")
+    assert sec.pool.of("bob") == ["pool-2"]                         # pool-1 skipped
+    r = ask(sec, "claim", "bob", count=2)                           # only pool-1, pool-3 left
+    assert set(sec.pool.of("bob")) == {"pool-1", "pool-2", "pool-3"}
+    assert ":warning: pool-1: its disk was 100% full" in r and "Eugene 274 GB" in r
+    assert "clean up" in r
