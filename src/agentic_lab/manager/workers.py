@@ -26,6 +26,16 @@ RETRY_AFTER_S = 3       # a worker restarting (e.g. after an update) is back wit
 CHECK_CONNECT_S = 5     # a status check: a machine that hasn't answered by then is off
 
 
+def decode(tool, content):
+    """A tool's JSON result from its text blocks: a dict is one block; a list (list_tasks) is
+    one block per item, except that mcp 2.4 sends an empty list as one block `[]` (2.3 sent
+    none), which read as [[]] crashed the secretary's state collection on new workers."""
+    items = [json.loads(b.text) for b in content]
+    if tool != "list_tasks":
+        return items[0] if items else None
+    return [t for x in items for t in (x if isinstance(x, list) else [x])]
+
+
 class Workers:
     """`urls`: {worker-id: MCP url}; `tokens`: {worker-id: this manager's token there}."""
 
@@ -61,5 +71,4 @@ class Workers:
                                   f"{cause}", no_answer=no_answer) from None
         if r.is_error:
             raise WorkerError(f"{worker}: " + " ".join(b.text for b in r.content))
-        items = [json.loads(b.text) for b in r.content]
-        return items if tool == "list_tasks" else (items[0] if items else None)
+        return decode(tool, r.content)

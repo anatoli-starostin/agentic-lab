@@ -321,3 +321,29 @@ def test_secretary_monitors_read_only(tmp_path):
         assert not err
 
     asyncio.run(_with_server(store, acc, scenario))
+
+
+def test_a_worker_that_never_had_a_task_lists_none(tmp_path):
+    """mcp 2.4 sends an empty list as one `[]` block (2.3: no block). Read as [[]], it crashed
+    the secretary's state collection every round once new shared VMs (fresh installs, mcp
+    2.4.1) joined, so no host was idle-stopped. Both forms must read as []."""
+    from types import SimpleNamespace as B
+    from agentic_lab.manager.workers import Workers, decode
+    assert decode("list_tasks", []) == []                                  # mcp 2.3
+    assert decode("list_tasks", [B(text="[]")]) == []                      # mcp 2.4
+    assert decode("list_tasks", [B(text='{"id": "t1"}'), B(text='{"id": "t2"}')]) == [
+        {"id": "t1"}, {"id": "t2"}]
+    assert decode("list_tasks", [B(text='[{"id": "t1"}]')]) == [{"id": "t1"}]
+    assert decode("health_check", [B(text='{"ok": true}')]) == {"ok": True}
+    assert decode("health_check", []) is None
+    store = T.TaskStore(tmp_path)
+    access = Access({TOK_A: Caller("mgr-alice", "alice")})
+
+    async def scenario(url):                         # and over real MCP, whatever its version
+        w = Workers({"worker-a": url}, {"worker-a": TOK_A}, timeout=10)
+        assert await w.call("worker-a", "list_tasks") == []
+        await w.call("worker-a", "submit_task", {"instruction": "train", "requester": "alice"})
+        await w.call("worker-a", "submit_task", {"instruction": "eval", "requester": "alice"})
+        got = await w.call("worker-a", "list_tasks")
+        assert [t["instruction"] for t in got] == ["train", "eval"]
+    asyncio.run(_with_server(store, access, scenario))
